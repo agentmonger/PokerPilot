@@ -36,3 +36,4 @@ frontend/dist/
 # OS / editor
 Thumbs.db
 .DS_Store
+*.tsbuildinfo
