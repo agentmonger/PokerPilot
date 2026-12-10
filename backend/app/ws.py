@@ -7,7 +7,9 @@ from typing import Optional
 
 from fastapi import WebSocket
 
-from app.agent import analyze_votes, answer_question, propose, run_agent
+from langchain_core.messages import HumanMessage
+
+from app.agent import agent_step
 from app.agent.prompts import COMMIT_COMMENT
 from app.jira import JiraClient
 from app.models import (
@@ -30,6 +32,25 @@ class Room:
         self._store = store
         self._connections: dict[WebSocket, str] = {}  # ws -> participant name
         self._lock = asyncio.Lock()
+        # agent-side state: conversation memory + session context for tools
+        self._agent: dict = {"ticket": ticket, "messages": []}
+
+    # ---------- agent turn ----------
+
+    async def _agent_turn(self, text: str) -> dict:
+        """Feed one session event to the facilitator agent. The agent
+        fetches whatever data it needs via tools and replies."""
+        self._agent["votes"] = self.state.votes
+        self._agent["discussion_notes"] = self.state.discussion_notes
+        self._agent["messages"] = [
+            *self._agent.get("messages", []),
+            HumanMessage(text),
+        ]
+        result = await asyncio.to_thread(agent_step, self._agent)
+        self._agent["messages"] = result.get(
+            "messages", self._agent["messages"]
+        )
+        return result
 
     # ---------- broadcast helpers ----------
 
@@ -140,12 +161,11 @@ class Room:
         self.state.phase = SessionPhase.VOTING
         self.state.votes = {}
         await self.push_state()
-        result = await asyncio.to_thread(
-            run_agent, self.ticket, self.state.votes
+        result = await self._agent_turn(
+            "A new round has started. Present the ticket to the team "
+            "and ask for votes.",
         )
-        await self.push_agent(
-            result.get("opening_message") or "Cards are open — please vote."
-        )
+        await self.push_agent(result["discussion"])
 
     async def _vote(self, ws: WebSocket, msg: ClientMessage) -> None:
         if self.state.phase != SessionPhase.VOTING:
@@ -182,19 +202,18 @@ class Room:
         if not pending and self.state.votes:
             self.state.phase = SessionPhase.REVEALED
             await self.push_state()
-            result = await asyncio.to_thread(
-                analyze_votes, self.ticket, self.state.votes
+            result = await self._agent_turn(
+                "All votes are in. Fetch them and decide whether the "
+                "spread needs discussion or you can propose an estimate.",
             )
             self.state.proposed_points = result.get("proposed_points")
-            # wide spread -> let the team discuss before proposing
+            # the agent decided: discuss the spread or propose directly
             self.state.phase = (
                 SessionPhase.DISCUSSION
                 if result.get("needs_discussion")
                 else SessionPhase.PROPOSED
             )
-            await self.push_agent(
-                result.get("discussion") or "All votes are in."
-            )
+            await self.push_agent(result["discussion"])
 
     async def _approve(self, ws: WebSocket, msg: ClientMessage) -> None:
         name = self._connections.get(ws, "")
@@ -247,17 +266,13 @@ class Room:
                 ).model_dump_json()
             )
             return
-        result = await asyncio.to_thread(
-            propose,
-            self.ticket,
-            self.state.votes,
-            self.state.discussion_notes,
+        result = await self._agent_turn(
+            "The Scrum Master requests your proposal now. Weigh the "
+            "votes and the discussion, then call propose.",
         )
         self.state.proposed_points = result.get("proposed_points")
         self.state.phase = SessionPhase.PROPOSED
-        await self.push_agent(
-            result.get("discussion") or "Here's my proposal."
-        )
+        await self.push_agent(result["discussion"])
 
     async def _chat(self, ws: WebSocket, msg: ClientMessage) -> None:
         name = self._connections.get(ws, "") or "Someone"
@@ -270,9 +285,10 @@ class Room:
             SessionPhase.REVEALED,
         ):
             self.state.discussion_notes.append(f"{name}: {question}")
-        reply = await asyncio.to_thread(
-            answer_question, self.ticket, question
+        result = await self._agent_turn(
+            "chat", f"{name} asks: {question}"
         )
+        reply = result["discussion"]
         await self.push_agent(f"**{name} asked:** {question}\n\n{reply}")
 
     # ---------- commit to ticket store ----------

@@ -6,7 +6,8 @@ description: How to run and navigate the ScrumAI planning-poker app (FastAPI + R
 # ScrumAI — run & architecture notes
 
 AI Scrum Master for Planning Poker. LLM (Ollama/Llama 3.1) writes the
-facilitation messages; deterministic Python owns rules, phases, persistence.
+facilitation via a ReAct agent loop (LLM calls tools); Ollama is REQUIRED —
+no fallbacks, the app stops without it. Python owns tools, guards, transport.
 
 ## Run (3 terminals)
 
@@ -37,7 +38,8 @@ restart Ollama → `100% GPU`.
 
 - `backend/app/main.py` — REST + WS routing, CORS, store/rooms wiring
 - `backend/app/ws.py` — Room state machine + broadcast; the ONLY place the agent is invoked (`run_agent` at start, `analyze_votes`/`propose` at reveal, `answer_question` on chat)
-- `backend/app/agent/graph.py` — LangGraph nodes + `_get_llm()`/`_chat()` (LLM optional, heuristic fallbacks)
+- `backend/app/agent/graph.py` — ReAct loop (agent ⇄ ToolNode); `agent_step` is the only entry point, raises if Ollama is down
+- `backend/app/agent/tools.py` — the agent's tools: get_ticket/get_votes/get_discussion (reads), start_discussion/propose (writes, validated)
 - `backend/app/agent/prompts.py` — prompt templates (`str.format` slots)
 - `backend/app/jira/` — `JiraClient` protocol; `LocalTicketStore` = JSON file impl; `jira_client.py` = stub for real Jira
 - `backend/data/tickets.json` — the ticket store
@@ -51,6 +53,7 @@ restart Ollama → `100% GPU`.
 
 ## Conventions / gotchas
 
+- **NEVER commit without explicit user approval** — always ask first.
 - WS actions (client→server): join, start, vote, approve, adjust, propose, chat — all gated by `SessionPhase` server-side; only SM can approve/adjust/propose.
 - `str.format` `{placeholders}` in prompts.py are filled in graph.py — keep names in sync.
 - Windows: multiple uvicorn processes CAN bind the same port (SO_REUSEADDR) — check `netstat -ano | grep :8001` for orphans if behavior seems stale.

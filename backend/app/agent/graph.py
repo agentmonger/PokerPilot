@@ -1,30 +1,32 @@
-"""LangGraph Scrum Master agent.
+"""LangGraph Scrum Master agent — ReAct loop.
 
-Graph: present -> analyze -> propose  (invoked at session phase transitions)
+The LLM orchestrates: it calls tools (get_ticket / get_votes /
+get_discussion / start_discussion / propose) to fetch data and record
+decisions. Python only provides tools, guards, and transport.
 
-The LLM (Ollama / Llama 3.1) is optional at runtime: if Ollama is not
-running, every node falls back to a deterministic heuristic so the app
-still works end-to-end.
+Ollama is a HARD dependency: if the LLM is unreachable, agent_step raises
+and the session does not proceed.
+
+Graph: agent <-> tools (ToolNode) until the model answers without a tool
+call. Session events arrive as HumanMessages; the agent's final text is
+read back from state["discussion"].
 """
 from __future__ import annotations
 
 import os
-import re
-import statistics
-from typing import Optional, TypedDict
+from typing import Annotated, TypedDict
 
+from langchain_core.messages import SystemMessage
 from langgraph.graph import END, START, StateGraph
+from langgraph.graph.message import add_messages
+from langgraph.prebuilt import ToolNode, tools_condition
 
-from app.agent.prompts import (
-    CHAT_PROMPT,
-    FACILITATE_PROMPT,
-    PROPOSE_PROMPT,
-    SPREAD_PROMPT,
-)
-from app.models import FIBONACCI_DECK, Ticket
+from app.agent.prompts import SYSTEM_PROMPT
+from app.agent.tools import TOOLS
+from app.models import Ticket
 
 # ---------------------------------------------------------------------------
-# LLM access (lazy, optional)
+# LLM access (lazy)
 # ---------------------------------------------------------------------------
 
 _llm = None
@@ -51,181 +53,48 @@ def _get_llm():
     return _llm
 
 
-def _chat(prompt: str) -> Optional[str]:
-    llm = _get_llm()
-    if llm is None:
-        return None
-    try:
-        resp = llm.invoke(prompt)
-        return resp.content if isinstance(resp.content, str) else str(resp.content)
-    except Exception:
-        return None
-
-
 # ---------------------------------------------------------------------------
-# Heuristics (also used to compute the proposed estimate for the LLM prompt)
-# ---------------------------------------------------------------------------
-
-def nearest_fibonacci(value: float) -> int:
-    return min(FIBONACCI_DECK, key=lambda f: abs(f - value))
-
-
-def propose_estimate(votes: list[int]) -> int:
-    if not votes:
-        return 0
-    return nearest_fibonacci(statistics.mean(votes))
-
-
-# ---------------------------------------------------------------------------
-# LangGraph state machine
+# ReAct agent
 # ---------------------------------------------------------------------------
 
 class AgentState(TypedDict, total=False):
     ticket: Ticket
     votes: dict[str, int]          # voter -> points
-    opening_message: str           # facilitate node output
-    discussion: str                # analyze/propose node output
-    proposed_points: int           # propose node output
-    needs_discussion: bool         # analyze node: wide spread, outliers asked
+    discussion_notes: list[str]    # team reasoning captured during discussion
+    messages: Annotated[list, add_messages]
+    discussion: str                # agent's latest spoken message
+    proposed_points: int           # set by the propose tool
+    needs_discussion: bool         # set by the start_discussion tool
 
 
-def _facilitate(state: AgentState) -> dict:
-    t: Ticket = state["ticket"]
-    labels = ", ".join(t.labels) or "none"
-    llm_text = _chat(
-        FACILITATE_PROMPT.format(
-            key=t.key, summary=t.summary, type=t.type.value,
-            labels=labels, description=t.description,
-        )
+def _agent_node(state: AgentState) -> dict:
+    resp = _get_llm().bind_tools(TOOLS).invoke(
+        [SystemMessage(SYSTEM_PROMPT)] + state["messages"]
     )
-    fallback = (
-        f"Let's estimate {t.key}: {t.summary}. "
-        f"Consider complexity, unknowns, and effort. Cards are open — "
-        f"cast your vote when ready."
-    )
-    return {"opening_message": llm_text or fallback}
-
-
-SPREAD_THRESHOLD = 5
-
-
-def _vote_str(votes: dict[str, int]) -> str:
-    return ", ".join(f"{v}: {p}" for v, p in votes.items())
-
-
-def _analyze(state: AgentState) -> dict:
-    """Reveal step: wide spread -> ask outliers to justify; else -> propose."""
-    t: Ticket = state["ticket"]
-    votes = state["votes"]
-    values = list(votes.values())
-    if not values:
-        return {"discussion": "No votes yet — waiting on the team.",
-                "proposed_points": 0, "needs_discussion": False}
-
-    spread = max(values) - min(values)
-    if spread >= SPREAD_THRESHOLD:
-        hi = max(votes, key=votes.get)
-        lo = min(votes, key=votes.get)
-        llm_text = _chat(
-            SPREAD_PROMPT.format(
-                key=t.key, summary=t.summary, votes=_vote_str(votes),
-                spread=spread, high_voter=hi, high=votes[hi],
-                low_voter=lo, low=votes[lo],
-            )
+    update = {"messages": [resp]}
+    if not getattr(resp, "tool_calls", None):
+        content = resp.content
+        update["discussion"] = (
+            content if isinstance(content, str) else str(content)
         )
-        fallback = (
-            f"Wide spread ({_vote_str(votes)}). "
-            f"{hi}, you said {votes[hi]} — what risk are you seeing? "
-            f"{lo}, you said {votes[lo]} — what makes it small? "
-            f"Talk it out, then I'll propose."
-        )
-        return {"discussion": llm_text or fallback, "needs_discussion": True}
-
-    return propose(t, votes, [])
-
-
-def propose(ticket: Ticket, votes: dict[str, int],
-            discussion_notes: list[str]) -> dict:
-    """LLM-reasoned proposal: model weighs votes + discussion, then
-    commits to a Fibonacci number (PROPOSED: N). Falls back to the
-    deterministic mean->fibonacci estimate if anything fails."""
-    t = ticket
-    values = list(votes.values())
-    fallback_points = propose_estimate(values)
-    notes = "\n".join(f"- {n}" for n in discussion_notes) or "none yet"
-
-    llm_text = _chat(
-        PROPOSE_PROMPT.format(
-            key=t.key, summary=t.summary, description=t.description,
-            votes=_vote_str(votes), average=statistics.mean(values),
-            notes=notes, fallback=fallback_points,
-        )
-    )
-    if llm_text:
-        m = re.search(r"PROPOSED:\s*(\d+)", llm_text)
-        points = int(m.group(1)) if m else fallback_points
-        if points not in FIBONACCI_DECK:
-            points = fallback_points
-        commentary = re.sub(r"\s*PROPOSED:\s*\d+\s*$", "", llm_text).strip()
-        return {
-            "discussion": (
-                f"{commentary}\n\nI propose **{points}** story points. "
-                f"Scrum Master, approve or adjust."
-            ),
-            "proposed_points": points,
-            "needs_discussion": False,
-        }
-
-    return {
-        "discussion": (
-            f"Votes are in ({_vote_str(votes)}). I propose "
-            f"**{fallback_points}** story points. "
-            f"Scrum Master, approve or adjust."
-        ),
-        "proposed_points": fallback_points,
-        "needs_discussion": False,
-    }
+    return update
 
 
 _builder = StateGraph(AgentState)
-_builder.add_node("facilitate", _facilitate)
-_builder.add_node("analyze", _analyze)
-_builder.add_edge(START, "facilitate")
-_builder.add_edge("facilitate", "analyze")
-_builder.add_edge("analyze", END)
+_builder.add_node("agent", _agent_node)
+_builder.add_node("tools", ToolNode(TOOLS))
+_builder.add_edge(START, "agent")
+_builder.add_conditional_edges("agent", tools_condition)  # -> "tools" or END
+_builder.add_edge("tools", "agent")
 
 graph = _builder.compile()
 
 
-# ---------------------------------------------------------------------------
-# Public API used by the WS layer
-# ---------------------------------------------------------------------------
-
-def run_agent(ticket: Ticket, votes: dict[str, int]) -> AgentState:
-    """Run the full present->analyze->propose pipeline."""
-    return graph.invoke({"ticket": ticket, "votes": votes})
-
-
-def analyze_votes(ticket: Ticket, votes: dict[str, int]) -> AgentState:
-    """Reveal step only: analyze votes and propose points.
-
-    Skips the facilitate node so the LLM isn't asked to regenerate an
-    opening message that would be thrown away."""
-    return _analyze({"ticket": ticket, "votes": votes})
-
-
-def answer_question(ticket: Ticket, question: str) -> str:
-    """Free-text Q&A during estimation (LLM with fallback)."""
-    llm_text = _chat(
-        CHAT_PROMPT.format(
-            question=question, key=ticket.key,
-            summary=ticket.summary, description=ticket.description,
+def agent_step(state: AgentState) -> AgentState:
+    """Run one agent turn for a session event. Raises if the LLM is
+    unreachable — the application cannot run without it."""
+    if _get_llm() is None:
+        raise RuntimeError(
+            "Ollama is unreachable — the facilitator agent cannot run."
         )
-    )
-    if llm_text:
-        return llm_text
-    return (
-        f"Good question about {ticket.key}. Re-check the ticket description "
-        f"and acceptance criteria — if it's still unclear, flag it and "
-        f"we'll refine before estimating."
-    )
+    return graph.invoke(state)

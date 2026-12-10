@@ -19,8 +19,8 @@ approval) writes story points back to the ticket store.
    winget install Ollama.Ollama
    ollama pull llama3.1:8b
    ```
-   > The app runs without Ollama (deterministic fallback messages), but the
-   > agent won't sound smart until Llama is up.
+   > **Ollama is required** — the agent is the facilitator; without it the
+   > session cannot run.
    >
    > **GPU note (RTX 50-series):** Ollama's GPU discovery can fail on
    > Blackwell cards. If `ollama ps` shows `100% CPU`, copy the DLLs from
