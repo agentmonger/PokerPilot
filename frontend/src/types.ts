@@ -12,7 +12,13 @@ export interface Ticket {
   comments: string[]
 }
 
-export type Phase = 'lobby' | 'voting' | 'revealed' | 'proposed' | 'committed'
+export type Phase =
+  | 'lobby'
+  | 'voting'
+  | 'revealed'
+  | 'discussion'
+  | 'proposed'
+  | 'committed'
 
 export interface Participant {
   name: string
@@ -25,6 +31,7 @@ export interface SessionState {
   phase: Phase
   participants: Participant[]
   votes: Record<string, number>
+  discussion_notes: string[]
   proposed_points: number | null
   agent_log: string[]
   committed: boolean

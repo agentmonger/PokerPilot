@@ -9,15 +9,17 @@ still works end-to-end.
 from __future__ import annotations
 
 import os
+import re
 import statistics
 from typing import Optional, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
 from app.agent.prompts import (
-    ANALYZE_VOTES_PROMPT,
     CHAT_PROMPT,
     FACILITATE_PROMPT,
+    PROPOSE_PROMPT,
+    SPREAD_PROMPT,
 )
 from app.models import FIBONACCI_DECK, Ticket
 
@@ -82,8 +84,9 @@ class AgentState(TypedDict, total=False):
     ticket: Ticket
     votes: dict[str, int]          # voter -> points
     opening_message: str           # facilitate node output
-    discussion: str                # analyze node output
+    discussion: str                # analyze/propose node output
     proposed_points: int           # propose node output
+    needs_discussion: bool         # analyze node: wide spread, outliers asked
 
 
 def _facilitate(state: AgentState) -> dict:
@@ -103,38 +106,85 @@ def _facilitate(state: AgentState) -> dict:
     return {"opening_message": llm_text or fallback}
 
 
+SPREAD_THRESHOLD = 5
+
+
+def _vote_str(votes: dict[str, int]) -> str:
+    return ", ".join(f"{v}: {p}" for v, p in votes.items())
+
+
 def _analyze(state: AgentState) -> dict:
+    """Reveal step: wide spread -> ask outliers to justify; else -> propose."""
     t: Ticket = state["ticket"]
     votes = state["votes"]
     values = list(votes.values())
     if not values:
         return {"discussion": "No votes yet — waiting on the team.",
-                "proposed_points": 0}
+                "proposed_points": 0, "needs_discussion": False}
 
-    avg = statistics.mean(values)
-    proposed = propose_estimate(values)
-    vote_str = ", ".join(f"{v}: {p}" for v, p in votes.items())
+    spread = max(values) - min(values)
+    if spread >= SPREAD_THRESHOLD:
+        hi = max(votes, key=votes.get)
+        lo = min(votes, key=votes.get)
+        llm_text = _chat(
+            SPREAD_PROMPT.format(
+                key=t.key, summary=t.summary, votes=_vote_str(votes),
+                spread=spread, high_voter=hi, high=votes[hi],
+                low_voter=lo, low=votes[lo],
+            )
+        )
+        fallback = (
+            f"Wide spread ({_vote_str(votes)}). "
+            f"{hi}, you said {votes[hi]} — what risk are you seeing? "
+            f"{lo}, you said {votes[lo]} — what makes it small? "
+            f"Talk it out, then I'll propose."
+        )
+        return {"discussion": llm_text or fallback, "needs_discussion": True}
+
+    return propose(t, votes, [])
+
+
+def propose(ticket: Ticket, votes: dict[str, int],
+            discussion_notes: list[str]) -> dict:
+    """LLM-reasoned proposal: model weighs votes + discussion, then
+    commits to a Fibonacci number (PROPOSED: N). Falls back to the
+    deterministic mean->fibonacci estimate if anything fails."""
+    t = ticket
+    values = list(votes.values())
+    fallback_points = propose_estimate(values)
+    notes = "\n".join(f"- {n}" for n in discussion_notes) or "none yet"
 
     llm_text = _chat(
-        ANALYZE_VOTES_PROMPT.format(
-            key=t.key, summary=t.summary, votes=vote_str,
-            average=avg, proposed=proposed,
+        PROPOSE_PROMPT.format(
+            key=t.key, summary=t.summary, description=t.description,
+            votes=_vote_str(votes), average=statistics.mean(values),
+            notes=notes, fallback=fallback_points,
         )
     )
-    if llm_text is None:
-        spread = max(values) - min(values)
-        if spread >= 5:
-            lead = (
-                f"Votes are spread ({vote_str}). "
-                f"Highest and lowest voters — walk us through your reasoning."
-            )
-        else:
-            lead = f"Nice consensus ({vote_str})."
-        llm_text = (
-            f"{lead} Average is {avg:.1f}, so I propose **{proposed}** "
-            f"story points. Scrum Master, approve or adjust."
-        )
-    return {"discussion": llm_text, "proposed_points": proposed}
+    if llm_text:
+        m = re.search(r"PROPOSED:\s*(\d+)", llm_text)
+        points = int(m.group(1)) if m else fallback_points
+        if points not in FIBONACCI_DECK:
+            points = fallback_points
+        commentary = re.sub(r"\s*PROPOSED:\s*\d+\s*$", "", llm_text).strip()
+        return {
+            "discussion": (
+                f"{commentary}\n\nI propose **{points}** story points. "
+                f"Scrum Master, approve or adjust."
+            ),
+            "proposed_points": points,
+            "needs_discussion": False,
+        }
+
+    return {
+        "discussion": (
+            f"Votes are in ({_vote_str(votes)}). I propose "
+            f"**{fallback_points}** story points. "
+            f"Scrum Master, approve or adjust."
+        ),
+        "proposed_points": fallback_points,
+        "needs_discussion": False,
+    }
 
 
 _builder = StateGraph(AgentState)

@@ -41,6 +41,7 @@ class SessionPhase(str, Enum):
     LOBBY = "lobby"            # waiting for team to join / SM to start round
     VOTING = "voting"          # cards open
     REVEALED = "revealed"      # votes shown, agent discusses spread
+    DISCUSSION = "discussion"  # outliers asked to justify; team discusses
     PROPOSED = "proposed"      # agent proposed an estimate, awaiting SM approval
     COMMITTED = "committed"    # estimate written back to ticket
 
@@ -60,6 +61,7 @@ class SessionState(BaseModel):
     phase: SessionPhase = SessionPhase.LOBBY
     participants: list[Participant] = Field(default_factory=list)
     votes: dict[str, int] = Field(default_factory=dict)  # voter -> points
+    discussion_notes: list[str] = Field(default_factory=list)  # reasoning during discussion
     proposed_points: Optional[int] = None
     agent_log: list[str] = Field(default_factory=list)   # agent messages for UI
     committed: bool = False

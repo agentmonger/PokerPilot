@@ -13,20 +13,35 @@ Description:
 {description}
 """
 
-ANALYZE_VOTES_PROMPT = """\
+SPREAD_PROMPT = """\
 You are an experienced Scrum Master. The team just revealed Planning Poker
-votes for this ticket:
+votes for this ticket and the spread is wide:
 
 Ticket: {key} — {summary}
-Votes: {votes}
-Average: {average:.1f}
+Votes: {votes} (spread: {spread})
 
-In 2-3 short sentences:
-1. If there is a big spread (max - min >= 5), ask the highest and lowest
-   voters to share their reasoning.
-2. Otherwise, note the consensus.
-Then state the proposed estimate of {proposed} story points and ask the
-Scrum Master to approve. Keep it conversational and under 80 words.
+Ask {high_voter} (voted {high}) and {low_voter} (voted {low}) to explain
+their reasoning — what does one see that the other doesn't? Be specific
+about the ticket. 2-3 short sentences, conversational, under 80 words.
+"""
+
+PROPOSE_PROMPT = """\
+You are an experienced Scrum Master. Weigh the votes, the ticket content,
+and the team's discussion, then propose a story-point estimate.
+
+Ticket: {key} — {summary}
+Description: {description}
+Votes: {votes} (average: {average:.1f})
+Team discussion:
+{notes}
+
+Rules: your estimate MUST be a Fibonacci number: 1, 2, 3, 5, 8, 13 or 21.
+The average suggests {fallback} — agree or argue for a different number
+based on risk and unknowns.
+
+Respond in this exact format:
+<2-4 sentences of reasoning, conversational, under 90 words>
+PROPOSED: <number>
 """
 
 CHAT_PROMPT = """\

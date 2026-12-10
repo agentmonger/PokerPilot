@@ -7,7 +7,7 @@ from typing import Optional
 
 from fastapi import WebSocket
 
-from app.agent import analyze_votes, answer_question, run_agent
+from app.agent import analyze_votes, answer_question, propose, run_agent
 from app.agent.prompts import COMMIT_COMMENT
 from app.jira import JiraClient
 from app.models import (
@@ -83,6 +83,7 @@ class Room:
                 "vote": self._vote,
                 "approve": self._approve,
                 "adjust": self._adjust,
+                "propose": self._propose,
                 "chat": self._chat,
             }.get(msg.action)
             if handler is None:
@@ -185,7 +186,12 @@ class Room:
                 analyze_votes, self.ticket, self.state.votes
             )
             self.state.proposed_points = result.get("proposed_points")
-            self.state.phase = SessionPhase.PROPOSED
+            # wide spread -> let the team discuss before proposing
+            self.state.phase = (
+                SessionPhase.DISCUSSION
+                if result.get("needs_discussion")
+                else SessionPhase.PROPOSED
+            )
             await self.push_agent(
                 result.get("discussion") or "All votes are in."
             )
@@ -226,11 +232,44 @@ class Room:
             return
         await self._commit(points=msg.value, approver=name)
 
+    async def _propose(self, ws: WebSocket, msg: ClientMessage) -> None:
+        name = self._connections.get(ws, "")
+        if self.state.phase not in (
+            SessionPhase.DISCUSSION,
+            SessionPhase.REVEALED,
+        ):
+            return
+        if not self._is_sm(name):
+            await ws.send_text(
+                ServerMessage(
+                    event="error",
+                    message="Only the Scrum Master can request a proposal.",
+                ).model_dump_json()
+            )
+            return
+        result = await asyncio.to_thread(
+            propose,
+            self.ticket,
+            self.state.votes,
+            self.state.discussion_notes,
+        )
+        self.state.proposed_points = result.get("proposed_points")
+        self.state.phase = SessionPhase.PROPOSED
+        await self.push_agent(
+            result.get("discussion") or "Here's my proposal."
+        )
+
     async def _chat(self, ws: WebSocket, msg: ClientMessage) -> None:
         name = self._connections.get(ws, "") or "Someone"
         question = (msg.text or "").strip()
         if not question:
             return
+        # reasoning shared during discussion feeds the agent's proposal
+        if self.state.phase in (
+            SessionPhase.DISCUSSION,
+            SessionPhase.REVEALED,
+        ):
+            self.state.discussion_notes.append(f"{name}: {question}")
         reply = await asyncio.to_thread(
             answer_question, self.ticket, question
         )

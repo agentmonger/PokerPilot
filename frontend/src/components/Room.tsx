@@ -47,6 +47,7 @@ export default function Room({
   const iVoted = myName in (state?.votes ?? {})
   const revealed =
     state?.phase === 'revealed' ||
+    state?.phase === 'discussion' ||
     state?.phase === 'proposed' ||
     state?.phase === 'committed'
 
@@ -172,6 +173,15 @@ export default function Room({
                 className="rounded-lg bg-indigo-600 px-4 py-2 font-semibold hover:bg-indigo-500"
               >
                 Start voting
+              </button>
+            )}
+            {(state?.phase === 'revealed' ||
+              state?.phase === 'discussion') && (
+              <button
+                onClick={() => send({ action: 'propose' })}
+                className="rounded-lg bg-indigo-600 px-4 py-2 font-semibold hover:bg-indigo-500"
+              >
+                Get proposal
               </button>
             )}
             {state?.phase === 'proposed' && (
