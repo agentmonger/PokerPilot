@@ -1,0 +1,23 @@
+import type { Ticket } from './types'
+
+export async function listTickets(): Promise<Ticket[]> {
+  const r = await fetch('/api/tickets')
+  if (!r.ok) throw new Error(`tickets: ${r.status}`)
+  return r.json()
+}
+
+export async function getTicket(key: string): Promise<Ticket> {
+  const r = await fetch(`/api/tickets/${key}`)
+  if (!r.ok) throw new Error(`ticket ${key}: ${r.status}`)
+  return r.json()
+}
+
+export async function createSession(ticketKey: string): Promise<string> {
+  const r = await fetch('/api/sessions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ticket_key: ticketKey }),
+  })
+  if (!r.ok) throw new Error(`session: ${r.status}`)
+  return (await r.json()).session_id
+}

@@ -1,0 +1,6 @@
+{
+  "extraPaths": ["backend"],
+  "include": ["backend", "frontend"],
+  "pythonVersion": "3.12",
+  "reportMissingImports": "warning"
+}

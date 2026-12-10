@@ -1,0 +1,30 @@
+"""JiraClient protocol — the seam between the agent and any ticket backend.
+
+Implementations:
+  - LocalTicketStore  (v1: JSON file)
+  - JiraRestClient    (later: real Jira Cloud REST API)
+"""
+from __future__ import annotations
+
+from typing import Optional, Protocol
+
+from app.models import Ticket
+
+
+class JiraClient(Protocol):
+    """Anything the agent uses to read/write tickets must satisfy this."""
+
+    def list_tickets(self) -> list[Ticket]:
+        ...
+
+    def get_ticket(self, key: str) -> Optional[Ticket]:
+        ...
+
+    def set_story_points(self, key: str, points: float) -> Optional[Ticket]:
+        ...
+
+    def add_comment(self, key: str, body: str) -> Optional[Ticket]:
+        ...
+
+    def set_assignee(self, key: str, assignee: str) -> Optional[Ticket]:
+        ...
