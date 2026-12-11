@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react'
 import { askTickets, createSession, listSessions, listTickets } from './api'
 import Room from './components/Room'
+import VoiceBar from './components/VoiceBar'
 import type { SessionState, Ticket } from './types'
 
 // preset JQL — generic clauses that work on any Jira project
 const PRESETS: { label: string; jql: string }[] = [
-  { label: 'Backlog query (default)', jql: '' },
+  { label: 'Project backlog', jql: '' },
   { label: 'Unestimated', jql: '"Story point estimate" IS EMPTY' },
   { label: 'Current sprint', jql: 'sprint in openSprints()' },
   { label: 'To Do / Backlog', jql: 'status in ("To Do", Backlog)' },
@@ -27,21 +28,29 @@ export default function App() {
   )
   const [error, setError] = useState<string | null>(null)
   const [queryInput, setQueryInput] = useState('')
+  const [searched, setSearched] = useState(false)
 
   const loadTickets = (jql?: string) =>
-    listTickets(jql).then(setTickets).catch((e) => setError(String(e)))
+    listTickets(jql)
+      .then((t) => {
+        setTickets(t)
+        setSearched(true)
+      })
+      .catch((e) => setError(String(e)))
 
   const runQuery = () => loadTickets(toJql(queryInput.trim()) || undefined)
 
   const [asking, setAsking] = useState(false)
-  const askAI = () => {
-    const text = queryInput.trim()
-    if (!text || asking) return
+  const askAI = (text = queryInput) => {
+    const q = text.trim()
+    if (!q || asking) return
+    setQueryInput(q)
     setAsking(true)
-    askTickets(text)
+    askTickets(q)
       .then((r) => {
         setQueryInput(r.jql) // show the generated JQL — editable, teachable
         setTickets(r.tickets)
+        setSearched(true)
         if (r.error) setError(r.error)
       })
       .catch((e) => setError(String(e)))
@@ -49,7 +58,6 @@ export default function App() {
   }
 
   useEffect(() => {
-    loadTickets()
     const loadSessions = () =>
       listSessions().then(setSessions).catch(() => {})
     loadSessions()
@@ -125,14 +133,25 @@ export default function App() {
           Search
         </button>
         <button
-          onClick={askAI}
+          onClick={() => askAI()}
           disabled={asking}
           className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold hover:bg-indigo-500 disabled:opacity-40"
           title="Let the AI translate plain English into JQL and run it"
         >
           {asking ? 'Thinking…' : 'Ask AI'}
         </button>
+        <VoiceBar onText={askAI} onError={setError} />
       </div>
+
+      {!searched && (
+        <p className="text-sm text-slate-500">
+          Pick a preset or type a query above — JQL, keywords, or plain
+          English with Ask AI — to load tickets.
+        </p>
+      )}
+      {searched && tickets.length === 0 && (
+        <p className="text-sm text-slate-500">No tickets match that query.</p>
+      )}
 
       <ul className="space-y-3">
         {tickets.map((t) => {

@@ -19,8 +19,10 @@ export default function Room({
   const [isSM, setIsSM] = useState(false)
   const [chat, setChat] = useState('')
   const [error, setError] = useState<string | null>(null)
+  const [wsDead, setWsDead] = useState(false)
   const [whispers, setWhispers] = useState<string[]>([])
   const [tts, setTts] = useState(false)
+  const [copied, setCopied] = useState(false)
   const wsRef = useRef<WebSocket | null>(null)
   const logRef = useRef<HTMLDivElement>(null)
 
@@ -43,6 +45,14 @@ export default function Room({
         getTicket(msg.state.ticket_key).then(setTicket).catch(() => {})
       }
     }
+    // backend closes 4404 for unknown session ids — e.g. a stale invite
+    // link. Show it instead of letting Join vanish into a dead socket.
+    ws.onclose = (e) => {
+      if (e.code === 4404) {
+        setWsDead(true)
+        setError('Session not found — it may have already ended.')
+      }
+    }
     return () => ws.close()
   }, [sessionId])
 
@@ -63,6 +73,23 @@ export default function Room({
     setTimeout(() => setError(null), 4000)
   }
 
+  // invite link — the ?session= URL drops teammates straight onto the
+  // join screen, skipping the ticket list entirely
+  const copyInvite = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.href)
+    } catch {
+      const el = document.createElement('textarea')
+      el.value = window.location.href
+      document.body.appendChild(el)
+      el.select()
+      document.execCommand('copy')
+      el.remove()
+    }
+    setCopied(true)
+    setTimeout(() => setCopied(false), 2000)
+  }
+
   const myName = name.trim()
   const iVoted = myName in (state?.votes ?? {})
   const revealed =
@@ -75,6 +102,12 @@ export default function Room({
     return (
       <div className="mx-auto max-w-md px-6 py-24">
         <h2 className="mb-6 text-2xl font-bold">Join session {sessionId}</h2>
+        {wsDead && (
+          <p className="mb-4 rounded-lg border border-rose-800 bg-rose-950/60 px-4 py-2 text-sm text-rose-200">
+            This session is closed — ask your Scrum Master for a fresh
+            invite link.
+          </p>
+        )}
         <input
           value={name}
           onChange={(e) => setName(e.target.value)}
@@ -91,7 +124,7 @@ export default function Room({
           I'm the Scrum Master
         </label>
         <button
-          disabled={!myName}
+          disabled={!myName || wsDead}
           onClick={() => {
             send({ action: 'join', name: myName, is_scrum_master: isSM })
             setJoined(true)
@@ -118,12 +151,25 @@ export default function Room({
               {isSM ? ' (Scrum Master)' : ' (voter)'}
             </span>
           </div>
-          <button
-            onClick={onLeave}
-            className="text-sm text-slate-400 hover:text-slate-200"
-          >
-            ← Back to tickets
-          </button>
+          <div className="flex items-center gap-4">
+            <button
+              onClick={copyInvite}
+              title="Copy a link that drops teammates straight into this session"
+              className={`text-sm ${
+                copied
+                  ? 'text-emerald-400'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              {copied ? 'Invite link copied' : 'Copy invite link'}
+            </button>
+            <button
+              onClick={onLeave}
+              className="text-sm text-slate-400 hover:text-slate-200"
+            >
+              ← Back to tickets
+            </button>
+          </div>
         </div>
 
         {error && (
