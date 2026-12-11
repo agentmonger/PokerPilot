@@ -32,6 +32,7 @@ class Room:
         self._store = store
         self._connections: dict[WebSocket, str] = {}  # ws -> participant name
         self._lock = asyncio.Lock()
+        self._scrub_idx = 0  # messages before this index are whisper-clean
         # agent-side state: conversation memory + session context for tools
         self._agent: AgentState = {
             "ticket": ticket,
@@ -90,7 +91,40 @@ class Room:
         # private messages the agent chose to send via whisper
         for w in result.get("whispers") or []:
             await self._whisper(w["to"], w["text"])
+        if result.get("whispers"):
+            self._scrub_whispers()
         return result
+
+    def _scrub_whispers(self) -> None:
+        """Redact whisper contents from the agent's message history —
+        the model can't leak private text to the room on a later turn
+        (e.g. echoing it in a join greeting) if it can't re-read it.
+        Only scans the tail: everything before _scrub_idx is already
+        clean, so each message is visited once, not every turn."""
+        msgs = self._agent.get("messages") or []
+        for i in range(self._scrub_idx, len(msgs)):
+            tcs = getattr(msgs[i], "tool_calls", None)
+            if not tcs or not any(
+                t.get("name") == "whisper" for t in tcs
+            ):
+                continue
+            msgs[i] = msgs[i].model_copy(
+                update={
+                    "tool_calls": [
+                        {
+                            **t,
+                            "args": {
+                                **t.get("args", {}),
+                                "message": "<private>",
+                            },
+                        }
+                        if t.get("name") == "whisper"
+                        else t
+                        for t in tcs
+                    ]
+                }
+            )
+        self._scrub_idx = len(msgs)
 
     # ---------- broadcast helpers ----------
 
@@ -109,7 +143,9 @@ class Room:
             ServerMessage(event="state", state=self.state)
         )
 
-    async def push_agent(self, text: str) -> None:
+    async def push_agent(self, text: str | None) -> None:
+        if not text:
+            return  # whisper-only turns produce no public message
         self.state.agent_log.append(text)
         await self._broadcast(
             ServerMessage(event="agent", message=text, state=self.state)

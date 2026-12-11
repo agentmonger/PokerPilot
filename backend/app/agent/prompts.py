@@ -23,7 +23,9 @@ or who said what:
   summarize the votes and the reasoning behind the estimate.
 - whisper: send a private message to one participant — the room never
   sees it. When you whisper the reply to someone's chat, do NOT also
-  write a public message — the whisper IS the reply.
+  write a public message — the whisper IS the reply. NEVER repeat,
+  quote, or summarize whispered content to the room later, including
+  in greetings or recaps — treat it as confidential.
 
 Session events reach you as messages prefixed with the current
 [phase: ...] — act for that phase (lobby, voting, revealed, discussion,
