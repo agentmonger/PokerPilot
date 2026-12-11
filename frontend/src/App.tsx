@@ -1,7 +1,23 @@
 import { useEffect, useState } from 'react'
-import { createSession, listSessions, listTickets } from './api'
+import { askTickets, createSession, listSessions, listTickets } from './api'
 import Room from './components/Room'
 import type { SessionState, Ticket } from './types'
+
+// preset JQL — generic clauses that work on any Jira project
+const PRESETS: { label: string; jql: string }[] = [
+  { label: 'Backlog query (default)', jql: '' },
+  { label: 'Unestimated', jql: '"Story point estimate" IS EMPTY' },
+  { label: 'Current sprint', jql: 'sprint in openSprints()' },
+  { label: 'To Do / Backlog', jql: 'status in ("To Do", Backlog)' },
+  { label: 'Assigned to me', jql: 'assignee = currentUser()' },
+  { label: 'Stories only', jql: 'issuetype = Story' },
+]
+
+// plain words -> summary search; anything with JQL operators -> raw JQL
+const toJql = (text: string) =>
+  /[=~()]|\s(in|and|or|not|is)\s/i.test(text)
+    ? text
+    : `summary ~ "${text.replace(/"/g, '')}"`
 
 export default function App() {
   const [tickets, setTickets] = useState<Ticket[]>([])
@@ -10,9 +26,30 @@ export default function App() {
     () => new URLSearchParams(window.location.search).get('session')
   )
   const [error, setError] = useState<string | null>(null)
+  const [queryInput, setQueryInput] = useState('')
+
+  const loadTickets = (jql?: string) =>
+    listTickets(jql).then(setTickets).catch((e) => setError(String(e)))
+
+  const runQuery = () => loadTickets(toJql(queryInput.trim()) || undefined)
+
+  const [asking, setAsking] = useState(false)
+  const askAI = () => {
+    const text = queryInput.trim()
+    if (!text || asking) return
+    setAsking(true)
+    askTickets(text)
+      .then((r) => {
+        setQueryInput(r.jql) // show the generated JQL — editable, teachable
+        setTickets(r.tickets)
+        if (r.error) setError(r.error)
+      })
+      .catch((e) => setError(String(e)))
+      .finally(() => setAsking(false))
+  }
 
   useEffect(() => {
-    listTickets().then(setTickets).catch((e) => setError(String(e)))
+    loadTickets()
     const loadSessions = () =>
       listSessions().then(setSessions).catch(() => {})
     loadSessions()
@@ -53,9 +90,49 @@ export default function App() {
 
       {error && (
         <div className="mb-4 rounded-lg border border-red-800 bg-red-950/50 p-3 text-sm text-red-300">
-          Backend unreachable: {error}. Is uvicorn running on :8000?
+          {error}
         </div>
       )}
+
+      {/* ticket filter: preset JQL or free text */}
+      <div className="mb-6 flex gap-2">
+        <select
+          value=""
+          onChange={(e) => {
+            if (!e.target.value) return loadTickets()
+            setQueryInput(e.target.value)
+            loadTickets(e.target.value)
+          }}
+          className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-slate-300"
+        >
+          {PRESETS.map((p) => (
+            <option key={p.label} value={p.jql}>
+              {p.label}
+            </option>
+          ))}
+        </select>
+        <input
+          value={queryInput}
+          onChange={(e) => setQueryInput(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && runQuery()}
+          placeholder='JQL, keywords, or plain English for Ask AI'
+          className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+        />
+        <button
+          onClick={runQuery}
+          className="rounded-lg bg-slate-700 px-4 py-2 text-sm font-semibold hover:bg-slate-600"
+        >
+          Search
+        </button>
+        <button
+          onClick={askAI}
+          disabled={asking}
+          className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold hover:bg-indigo-500 disabled:opacity-40"
+          title="Let the AI translate plain English into JQL and run it"
+        >
+          {asking ? 'Thinking…' : 'Ask AI'}
+        </button>
+      </div>
 
       <ul className="space-y-3">
         {tickets.map((t) => {

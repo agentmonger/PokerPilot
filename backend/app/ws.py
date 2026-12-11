@@ -25,7 +25,7 @@ from app.models import (
 
 def _env_float(name: str, default: float) -> float:
     try:
-        return float(os.getenv(name, default))
+        return float(os.getenv(name, str(default)))
     except (TypeError, ValueError):
         return default
 
@@ -221,7 +221,35 @@ class Room:
             p for p in self.state.participants if p.name != name
         ]
         self.state.votes.pop(name, None)
-        result = await self._agent_turn(f"{name} left the session.")
+        event = f"{name} left the session."
+        # if the leaver was the last pending voter, the remaining votes
+        # are now complete — fold the reveal signal into the same turn
+        complete = False
+        if self.state.phase == SessionPhase.VOTING:
+            voters = [
+                p.name
+                for p in self.state.participants
+                if not p.is_scrum_master
+            ]
+            complete = bool(voters) and all(
+                n in self.state.votes for n in voters
+            )
+            if complete:
+                event += (
+                    " All remaining votes are in. Call reveal, then "
+                    "decide whether the spread needs discussion or you "
+                    "can propose an estimate."
+                )
+        result = await self._agent_turn(event)
+        if complete:
+            if result.get("reveal_votes"):
+                self.state.phase = SessionPhase.REVEALED
+                await self.push_state()
+            if result.get("needs_discussion"):
+                self.state.phase = SessionPhase.DISCUSSION
+            elif result.get("proposed_points") is not None:
+                self.state.proposed_points = result["proposed_points"]
+                self.state.phase = SessionPhase.PROPOSED
         await self.push_agent(result["discussion"])
 
     # ---------- client actions ----------

@@ -1,7 +1,8 @@
 """LangGraph Scrum Master agent — ReAct loop.
 
-The LLM orchestrates: it calls tools (get_ticket / get_votes /
-get_discussion / start_discussion / propose) to fetch data and record
+The LLM orchestrates: it calls tools (get_ticket / get_participants /
+get_votes / get_discussion / reveal / add_note / whisper /
+start_discussion / propose / commit_estimate) to fetch data and record
 decisions. Python only provides tools, guards, and transport.
 
 Ollama is a HARD dependency: if the LLM is unreachable, agent_step raises

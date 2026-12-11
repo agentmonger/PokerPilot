@@ -59,8 +59,9 @@ agent drive the session.
 
 All knobs live in `.env` files — no code edits needed:
 
-- **`backend/.env`** — `SERVER_PORT`, `CORS_ORIGINS`, `TICKETS_FILE`,
-  `OLLAMA_BASE_URL`, `OLLAMA_MODEL` (see `backend/.env.example`)
+- **`backend/.env`** — `SERVER_PORT`, `CORS_ORIGINS`, `OLLAMA_BASE_URL`,
+  `OLLAMA_MODEL`, `JIRA_DOMAIN`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_JQL`
+  (see `backend/.env.example` — Jira is required, it is the ticket store)
 - **`frontend/.env`** — `VITE_PORT`, `VITE_BACKEND_URL`
   (see `frontend/.env.example`)
 
@@ -72,10 +73,4 @@ All knobs live in `.env` files — no code edits needed:
 2. Team votes Fibonacci cards over WebSocket
 3. Agent reveals votes, comments on spread, proposes estimate (avg → nearest Fibonacci)
 4. SM approves (or adjusts) → `story_points` + a comment are written to
-   `backend/data/tickets.json`
-
-## Swapping in real Jira
-
-Implement `JiraRestClient` in `backend/app/jira/jira_client.py` (same 5 methods
-as `LocalTicketStore`) and instantiate it in `backend/app/main.py`. No agent or
-UI changes needed.
+   the Jira issue via `JiraRestClient`

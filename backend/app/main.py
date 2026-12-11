@@ -10,20 +10,21 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from app import BACKEND_ROOT
-from app.jira import LocalTicketStore
+from app.jira.jira_client import JiraRestClient
 from app.models import ClientMessage, Ticket
 from app.voice import router as voice_router
 from app.ws import RoomManager
 
 load_dotenv(os.path.join(BACKEND_ROOT, ".env"))
 
-tickets_file = os.getenv(
-    "TICKETS_FILE", os.path.join(BACKEND_ROOT, "data", "tickets.json")
-)
-if not os.path.isabs(tickets_file):
-    tickets_file = os.path.join(BACKEND_ROOT, tickets_file)
+if not os.getenv("JIRA_DOMAIN"):
+    raise RuntimeError(
+        "JIRA_DOMAIN is not set — configure JIRA_DOMAIN, JIRA_EMAIL and "
+        "JIRA_API_TOKEN in backend/.env (see backend/.env.example)."
+    )
 
-store = LocalTicketStore(tickets_file)
+store = JiraRestClient()
+print(f"Jira store: {os.environ['JIRA_DOMAIN']}")
 rooms = RoomManager(store)
 
 app = FastAPI(title="ScrumAI", version="0.1.0")
@@ -46,14 +47,45 @@ app.add_middleware(
 
 # ------------------------------ REST ------------------------------
 
+class AskRequest(BaseModel):
+    text: str
+
+
 @app.get("/api/health")
 def health() -> dict:
     return {"status": "ok"}
 
 
 @app.get("/api/tickets", response_model=list[Ticket])
-def list_tickets() -> list[Ticket]:
-    return store.list_tickets()
+def list_tickets(jql: str | None = None) -> list[Ticket]:
+    try:
+        return store.list_tickets(jql)
+    except Exception as e:
+        # surface store/Jira query errors (bad JQL etc.) to the UI
+        raise HTTPException(400, f"Ticket query failed: {e}") from e
+
+
+@app.post("/api/tickets/ask")
+def ask_tickets(req: AskRequest) -> dict:
+    """Natural-language search: LLM translates to JQL, then runs it.
+    Always returns the generated JQL so the UI can show/edit it — even
+    when Jira rejects it."""
+    from app.jira.nl_query import to_jql
+
+    try:
+        jql = to_jql(req.text)
+    except RuntimeError as e:
+        raise HTTPException(503, str(e)) from e
+    try:
+        tickets = store.list_tickets(jql)
+        error = None
+    except Exception as e:
+        tickets, error = [], f"Ticket query failed: {e}"
+    return {
+        "jql": jql,
+        "tickets": [t.model_dump(mode="json") for t in tickets],
+        "error": error,
+    }
 
 
 @app.get("/api/tickets/{key}", response_model=Ticket)

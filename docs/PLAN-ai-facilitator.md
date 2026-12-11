@@ -1,5 +1,10 @@
 # Plan: AI-driven facilitation (features 1 & 2)
 
+> **Superseded** — historical plan. Implemented differently: the agent is
+> now a ReAct loop (`graph.py`) that decides everything itself via tools
+> (`tools.py`) — no `PROPOSED:` parsing, no scripted spread-check. Kept
+> for design history.
+
 Goal: move the agent from "reads a script" to "facilitates a session" —
 the LLM reasons about the estimate and runs a real discussion loop.
 Deterministic code keeps owning rules, phases, validation, persistence.

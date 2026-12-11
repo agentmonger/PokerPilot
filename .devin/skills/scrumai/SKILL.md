@@ -37,17 +37,17 @@ restart Ollama → `100% GPU`.
 ## Architecture map
 
 - `backend/app/main.py` — REST + WS routing, CORS, store/rooms wiring
-- `backend/app/ws.py` — Room state machine + broadcast; the ONLY place the agent is invoked (`run_agent` at start, `analyze_votes`/`propose` at reveal, `answer_question` on chat)
-- `backend/app/agent/graph.py` — ReAct loop (agent ⇄ ToolNode); `agent_step` is the only entry point, raises if Ollama is down
-- `backend/app/agent/tools.py` — the agent's tools: get_ticket/get_votes/get_discussion (reads), start_discussion/propose (writes, validated)
-- `backend/app/agent/prompts.py` — prompt templates (`str.format` slots)
-- `backend/app/jira/` — `JiraClient` protocol; `LocalTicketStore` = JSON file impl; `jira_client.py` = stub for real Jira
-- `backend/data/tickets.json` — the ticket store
+- `backend/app/ws.py` — Room state machine + broadcast; `_agent_turn` is the ONLY caller of the agent (every room event); owns vote guards, whisper delivery, chat debounce, history compaction, whisper scrubbing
+- `backend/app/agent/graph.py` — ReAct loop (agent ⇄ ToolNode); `agent_step` is the only entry point, raises if Ollama is down; `_repair_tool_calls` converts leaked text tool-calls into real ones
+- `backend/app/agent/tools.py` — the agent's 10 tools: get_ticket/get_participants/get_votes/get_discussion (reads), reveal/add_note/start_discussion/propose/commit_estimate/whisper (writes, validated)
+- `backend/app/agent/prompts.py` — SYSTEM_PROMPT constant (role rules, chat-vs-vote, whisper etiquette)
+- `backend/app/voice.py` — self-contained faster-whisper transcriber + `/api/transcribe` router (ctranslate2 pinned 4.5.0 — 4.9+ segfaults on this CPU)
+- `backend/app/jira/` — `JiraClient` protocol; `jira_client.py` = real Jira Cloud REST (only store); `nl_query.py` = NL→JQL one-shot translator
 - `frontend/src/components/Room.tsx` — session UI; `src/api.ts` — REST calls
 
 ## Config
 
-- `backend/.env` — SERVER_PORT, CORS_ORIGINS, TICKETS_FILE, OLLAMA_BASE_URL, OLLAMA_MODEL, (future) JIRA_*
+- `backend/.env` — SERVER_PORT, CORS_ORIGINS, OLLAMA_BASE_URL, OLLAMA_MODEL, JIRA_DOMAIN/JIRA_EMAIL/JIRA_API_TOKEN/JIRA_JQL (required — Jira is the only store)
 - `frontend/.env` — VITE_PORT, VITE_BACKEND_URL
 - `.env` files are gitignored; `.env.example` files are the reference.
 
@@ -55,6 +55,6 @@ restart Ollama → `100% GPU`.
 
 - **NEVER commit without explicit user approval** — always ask first.
 - WS actions (client→server): join, start, vote, approve, adjust, propose, chat — all gated by `SessionPhase` server-side; only SM can approve/adjust/propose.
-- `str.format` `{placeholders}` in prompts.py are filled in graph.py — keep names in sync.
+- Env tuning knobs (lazy-read): AGENT_HISTORY_TURNS (default 8), CHAT_DEBOUNCE_SEC (default 2.0), WHISPER_MODEL, WHISPER_DEVICE.
 - Windows: multiple uvicorn processes CAN bind the same port (SO_REUSEADDR) — check `netstat -ano | grep :8001` for orphans if behavior seems stale.
 - Planning doc for AI-driven features: `docs/PLAN-ai-facilitator.md`.
