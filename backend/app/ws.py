@@ -10,7 +10,6 @@ from fastapi import WebSocket
 from langchain_core.messages import HumanMessage
 
 from app.agent import agent_step
-from app.agent.prompts import COMMIT_COMMENT
 from app.jira import JiraClient
 from app.models import (
     ClientMessage,
@@ -33,7 +32,11 @@ class Room:
         self._connections: dict[WebSocket, str] = {}  # ws -> participant name
         self._lock = asyncio.Lock()
         # agent-side state: conversation memory + session context for tools
-        self._agent: dict = {"ticket": ticket, "messages": []}
+        self._agent: dict = {
+            "ticket": ticket,
+            "store": store,
+            "messages": [],
+        }
 
     # ---------- agent turn ----------
 
@@ -41,14 +44,47 @@ class Room:
         """Feed one session event to the facilitator agent. The agent
         fetches whatever data it needs via tools and replies."""
         self._agent["votes"] = self.state.votes
+        self._agent["participants"] = self.state.participants
         self._agent["discussion_notes"] = self.state.discussion_notes
+        # per-turn decision flags — set fresh by the agent's tool calls
+        self._agent["needs_discussion"] = False
+        self._agent["reveal_votes"] = False
+        self._agent["committed_points"] = None
+        self._agent["proposed_points"] = None
         self._agent["messages"] = [
             *self._agent.get("messages", []),
-            HumanMessage(text),
+            # phase context keeps the agent grounded — without it the
+            # model guesses whether we're voting, discussing or done
+            HumanMessage(
+                f"[phase: {self.state.phase.value}] {text}"
+            ),
         ]
         result = await asyncio.to_thread(agent_step, self._agent)
         self._agent["messages"] = result.get(
             "messages", self._agent["messages"]
+        )
+        if not result.get("discussion"):
+            # the model ended its turn without speaking — nudge it once
+            result = await asyncio.to_thread(
+                agent_step,
+                {
+                    **self._agent,
+                    "messages": [
+                        *self._agent["messages"],
+                        HumanMessage(
+                            "You stayed silent — address the team now."
+                        ),
+                    ],
+                },
+            )
+            self._agent["messages"] = result.get(
+                "messages", self._agent["messages"]
+            )
+        if not result.get("discussion"):
+            raise RuntimeError("The facilitator produced no response.")
+        # add_note may have appended — the agent owns what gets captured
+        self.state.discussion_notes = result.get(
+            "discussion_notes", self.state.discussion_notes
         )
         return result
 
@@ -92,7 +128,8 @@ class Room:
             p for p in self.state.participants if p.name != name
         ]
         self.state.votes.pop(name, None)
-        await self.push_agent(f"{name} left the session.")
+        result = await self._agent_turn(f"{name} left the session.")
+        await self.push_agent(result["discussion"])
 
     # ---------- client actions ----------
 
@@ -147,7 +184,10 @@ class Room:
                 Participant(name=name, is_scrum_master=msg.is_scrum_master)
             )
             role = "Scrum Master" if msg.is_scrum_master else "team member"
-            await self.push_agent(f"{name} joined as {role}.")
+            result = await self._agent_turn(
+                f"{name} joined the session as {role}."
+            )
+            await self.push_agent(result["discussion"])
         else:
             # re-joining under the same name — just update role/socket
             for p in self.state.participants:
@@ -184,36 +224,41 @@ class Room:
                 ).model_dump_json()
             )
             return
-        self.state.votes[name] = msg.value
-        pending = [
-            p.name
-            for p in self.state.participants
-            if p.name not in self.state.votes and not p.is_scrum_master
-        ]
-        if pending:
-            await self.push_agent(
-                f"{name} voted. Waiting on: {', '.join(pending)}."
+        if self._is_sm(name):
+            await ws.send_text(
+                ServerMessage(
+                    event="error",
+                    message=(
+                        "Scrum Masters facilitate — the team votes, "
+                        "you approve the final estimate."
+                    ),
+                ).model_dump_json()
             )
-        else:
-            await self.push_state()
-
-        # everyone voted? -> reveal + analyze
-        # (votes-based check so an SM-only room can still complete)
-        if not pending and self.state.votes:
+            return
+        self.state.votes[name] = msg.value
+        voters = [
+            p.name for p in self.state.participants if not p.is_scrum_master
+        ]
+        pending = [n for n in voters if n not in self.state.votes]
+        waiting = (
+            f"Waiting on: {', '.join(pending)}."
+            if pending
+            else "All votes are in."
+        )
+        # the agent tracks progress and decides when to reveal
+        result = await self._agent_turn(
+            f"{name} voted. {len(self.state.votes)} of {len(voters)} "
+            f"votes cast. {waiting}"
+        )
+        if result.get("reveal_votes"):
             self.state.phase = SessionPhase.REVEALED
             await self.push_state()
-            result = await self._agent_turn(
-                "All votes are in. Fetch them and decide whether the "
-                "spread needs discussion or you can propose an estimate.",
-            )
-            self.state.proposed_points = result.get("proposed_points")
-            # the agent decided: discuss the spread or propose directly
-            self.state.phase = (
-                SessionPhase.DISCUSSION
-                if result.get("needs_discussion")
-                else SessionPhase.PROPOSED
-            )
-            await self.push_agent(result["discussion"])
+        if result.get("needs_discussion"):
+            self.state.phase = SessionPhase.DISCUSSION
+        elif result.get("proposed_points") is not None:
+            self.state.proposed_points = result["proposed_points"]
+            self.state.phase = SessionPhase.PROPOSED
+        await self.push_agent(result["discussion"])
 
     async def _approve(self, ws: WebSocket, msg: ClientMessage) -> None:
         name = self._connections.get(ws, "")
@@ -227,7 +272,14 @@ class Room:
                 ).model_dump_json()
             )
             return
-        await self._commit(points=self.state.proposed_points, approver=name)
+        result = await self._agent_turn(
+            f"Scrum Master {name} approved your estimate of "
+            f"{self.state.proposed_points} story points. Commit it to "
+            f"the ticket with commit_estimate."
+        )
+        if result.get("committed_points") is not None:
+            await self._finish_commit(result["committed_points"])
+        await self.push_agent(result["discussion"])
 
     async def _adjust(self, ws: WebSocket, msg: ClientMessage) -> None:
         name = self._connections.get(ws, "")
@@ -249,7 +301,13 @@ class Room:
                 ).model_dump_json()
             )
             return
-        await self._commit(points=msg.value, approver=name)
+        result = await self._agent_turn(
+            f"Scrum Master {name} adjusted the estimate to {msg.value} "
+            f"story points. Commit it to the ticket with commit_estimate."
+        )
+        if result.get("committed_points") is not None:
+            await self._finish_commit(result["committed_points"])
+        await self.push_agent(result["discussion"])
 
     async def _propose(self, ws: WebSocket, msg: ClientMessage) -> None:
         name = self._connections.get(ws, "")
@@ -270,8 +328,9 @@ class Room:
             "The Scrum Master requests your proposal now. Weigh the "
             "votes and the discussion, then call propose.",
         )
-        self.state.proposed_points = result.get("proposed_points")
-        self.state.phase = SessionPhase.PROPOSED
+        if result.get("proposed_points") is not None:
+            self.state.proposed_points = result["proposed_points"]
+            self.state.phase = SessionPhase.PROPOSED
         await self.push_agent(result["discussion"])
 
     async def _chat(self, ws: WebSocket, msg: ClientMessage) -> None:
@@ -279,40 +338,30 @@ class Room:
         question = (msg.text or "").strip()
         if not question:
             return
-        # reasoning shared during discussion feeds the agent's proposal
-        if self.state.phase in (
-            SessionPhase.DISCUSSION,
-            SessionPhase.REVEALED,
+        # a bare number typed while voting is open is a vote, not chat —
+        # route it through _vote so all guards (SM, Fibonacci) apply
+        if (
+            self.state.phase == SessionPhase.VOTING
+            and question.isdigit()
         ):
-            self.state.discussion_notes.append(f"{name}: {question}")
-        result = await self._agent_turn(
-            "chat", f"{name} asks: {question}"
-        )
+            await self._vote(
+                ws, ClientMessage(action="vote", value=int(question))
+            )
+            return
+        # the agent decides via add_note whether this is substantive
+        # reasoning worth capturing for its proposal
+        result = await self._agent_turn(f"{name} says in chat: {question}")
         reply = result["discussion"]
         await self.push_agent(f"**{name} asked:** {question}\n\n{reply}")
 
-    # ---------- commit to ticket store ----------
+    # ---------- commit broadcast ----------
 
-    async def _commit(self, points: Optional[int], approver: str) -> None:
-        if points is None:
-            return
-        self._store.set_story_points(self.ticket.key, points)
-        vote_str = ", ".join(
-            f"{v}: {p}" for v, p in self.state.votes.items()
-        )
-        self._store.add_comment(
-            self.ticket.key,
-            COMMIT_COMMENT.format(
-                points=points, votes=vote_str, approver=approver
-            ),
-        )
+    async def _finish_commit(self, points: int) -> None:
+        """The agent already wrote to the store via commit_estimate —
+        Python only updates room state and broadcasts."""
         self.state.proposed_points = points
         self.state.phase = SessionPhase.COMMITTED
         self.state.committed = True
-        await self.push_agent(
-            f"Estimate of **{points}** story points approved by "
-            f"{approver} and written to {self.ticket.key}."
-        )
         await self._broadcast(
             ServerMessage(
                 event="committed",

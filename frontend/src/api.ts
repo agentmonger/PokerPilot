@@ -1,4 +1,4 @@
-import type { Ticket } from './types'
+import type { SessionState, Ticket } from './types'
 
 export async function listTickets(): Promise<Ticket[]> {
   const r = await fetch('/api/tickets')
@@ -20,4 +20,10 @@ export async function createSession(ticketKey: string): Promise<string> {
   })
   if (!r.ok) throw new Error(`session: ${r.status}`)
   return (await r.json()).session_id
+}
+
+export async function listSessions(): Promise<SessionState[]> {
+  const r = await fetch('/api/sessions')
+  if (!r.ok) throw new Error(`sessions: ${r.status}`)
+  return r.json()
 }

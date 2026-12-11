@@ -103,7 +103,20 @@ async def session_ws(websocket: WebSocket, session_id: str) -> None:
                     )
                 )
                 continue
-            await room.handle(websocket, msg)
+            try:
+                await room.handle(websocket, msg)
+            except Exception:
+                import traceback
+                traceback.print_exc()
+                await websocket.send_text(
+                    json.dumps(
+                        {
+                            "event": "error",
+                            "message": "The facilitator hit an error — "
+                            "check the backend log.",
+                        }
+                    )
+                )
     except WebSocketDisconnect:
         await room.disconnect(websocket)
 

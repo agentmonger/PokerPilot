@@ -1,19 +1,45 @@
 import { useEffect, useState } from 'react'
-import { createSession, listTickets } from './api'
+import { createSession, listSessions, listTickets } from './api'
 import Room from './components/Room'
-import type { Ticket } from './types'
+import type { SessionState, Ticket } from './types'
 
 export default function App() {
   const [tickets, setTickets] = useState<Ticket[]>([])
-  const [sessionId, setSessionId] = useState<string | null>(null)
+  const [sessions, setSessions] = useState<SessionState[]>([])
+  const [sessionId, setSessionId] = useState<string | null>(
+    () => new URLSearchParams(window.location.search).get('session')
+  )
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     listTickets().then(setTickets).catch((e) => setError(String(e)))
+    const loadSessions = () =>
+      listSessions().then(setSessions).catch(() => {})
+    loadSessions()
+    const t = setInterval(loadSessions, 5000)
+    return () => clearInterval(t)
   }, [])
 
+  const openTicket = (key: string) => {
+    const open = openSessionFor(key)
+    if (open) {
+      joinSession(open.session_id)
+    } else {
+      createSession(key).then(joinSession).catch((e) => setError(String(e)))
+    }
+  }
+
+  const openSessionFor = (key: string) =>
+    sessions.find((s) => s.ticket_key === key && s.phase !== 'committed')
+
+  const joinSession = (id: string | null) => {
+    setSessionId(id)
+    const url = id ? `?session=${id}` : window.location.pathname
+    window.history.replaceState(null, '', url)
+  }
+
   if (sessionId) {
-    return <Room sessionId={sessionId} onLeave={() => setSessionId(null)} />
+    return <Room sessionId={sessionId} onLeave={() => joinSession(null)} />
   }
 
   return (
@@ -32,7 +58,9 @@ export default function App() {
       )}
 
       <ul className="space-y-3">
-        {tickets.map((t) => (
+        {tickets.map((t) => {
+          const open = openSessionFor(t.key)
+          return (
           <li
             key={t.key}
             className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900 p-4"
@@ -50,19 +78,23 @@ export default function App() {
                     {t.story_points} SP
                   </span>
                 )}
+                {open && (
+                  <span className="rounded bg-amber-900 px-2 py-0.5 text-xs text-amber-300">
+                    live — {open.phase}
+                  </span>
+                )}
               </div>
               <p className="mt-1 font-medium">{t.summary}</p>
             </div>
             <button
-              onClick={() =>
-                createSession(t.key).then(setSessionId).catch((e) => setError(String(e)))
-              }
+              onClick={() => openTicket(t.key)}
               className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold hover:bg-indigo-500"
             >
-              Estimate
+              {open ? 'Join session' : 'Estimate'}
             </button>
           </li>
-        ))}
+          )
+        })}
       </ul>
     </div>
   )

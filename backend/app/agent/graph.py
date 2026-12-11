@@ -59,12 +59,16 @@ def _get_llm():
 
 class AgentState(TypedDict, total=False):
     ticket: Ticket
+    store: object                  # JiraClient — injected for commit_estimate
     votes: dict[str, int]          # voter -> points
-    discussion_notes: list[str]    # team reasoning captured during discussion
+    participants: list             # Participant objects in the room
+    discussion_notes: list[str]    # reasoning the agent captured via add_note
     messages: Annotated[list, add_messages]
     discussion: str                # agent's latest spoken message
     proposed_points: int           # set by the propose tool
     needs_discussion: bool         # set by the start_discussion tool
+    reveal_votes: bool             # set by the reveal tool
+    committed_points: int          # set by the commit_estimate tool
 
 
 def _agent_node(state: AgentState) -> dict:

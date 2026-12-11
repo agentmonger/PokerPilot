@@ -16,6 +16,7 @@ export default function Room({
   const [name, setName] = useState('')
   const [isSM, setIsSM] = useState(false)
   const [chat, setChat] = useState('')
+  const [error, setError] = useState<string | null>(null)
   const wsRef = useRef<WebSocket | null>(null)
   const logRef = useRef<HTMLDivElement>(null)
 
@@ -26,6 +27,10 @@ export default function Room({
     wsRef.current = ws
     ws.onmessage = (e) => {
       const msg: ServerMessage = JSON.parse(e.data)
+      if (msg.event === 'error') {
+        setError(msg.message ?? 'Something went wrong')
+        setTimeout(() => setError(null), 4000)
+      }
       if (msg.state) {
         setState(msg.state)
         getTicket(msg.state.ticket_key).then(setTicket).catch(() => {})
@@ -100,6 +105,12 @@ export default function Room({
           </button>
         </div>
 
+        {error && (
+          <div className="rounded-lg border border-rose-800 bg-rose-950/60 px-4 py-2 text-sm text-rose-200">
+            {error}
+          </div>
+        )}
+
         {ticket && (
           <div className="rounded-xl border border-slate-800 bg-slate-900 p-5">
             <h3 className="text-lg font-semibold">{ticket.summary}</h3>
@@ -114,8 +125,8 @@ export default function Room({
           </div>
         )}
 
-        {/* vote cards */}
-        {state?.phase === 'voting' && (
+        {/* vote cards — Scrum Masters facilitate, they don't vote */}
+        {state?.phase === 'voting' && !isSM && (
           <div>
             <p className="mb-2 text-sm text-slate-400">
               {iVoted ? 'Vote cast — waiting on the team' : 'Pick a card'}
@@ -137,6 +148,11 @@ export default function Room({
               ))}
             </div>
           </div>
+        )}
+        {state?.phase === 'voting' && isSM && (
+          <p className="text-sm text-slate-400">
+            The team is voting — track progress in the Participants panel.
+          </p>
         )}
 
         {/* revealed votes */}

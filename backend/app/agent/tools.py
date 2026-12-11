@@ -22,6 +22,10 @@ def _vote_str(votes: dict) -> str:
     return ", ".join(f"{v}: {p}" for v, p in votes.items())
 
 
+def _msg(text: str, tool_call_id: str) -> dict:
+    return {"messages": [ToolMessage(text, tool_call_id=tool_call_id)]}
+
+
 @tool
 def get_ticket(state: Annotated[dict, InjectedState]) -> str:
     """Fetch the ticket being estimated (key, summary, type, labels,
@@ -35,8 +39,28 @@ def get_ticket(state: Annotated[dict, InjectedState]) -> str:
 
 
 @tool
+def get_participants(state: Annotated[dict, InjectedState]) -> str:
+    """Fetch who is in the room: each participant's name, role
+    (Scrum Master / team member) and whether they have voted. Use this
+    to answer 'who are we waiting on' — Scrum Masters never vote."""
+    participants = state.get("participants") or []
+    if not participants:
+        return "The room is empty."
+    votes = state.get("votes") or {}
+    lines = []
+    for p in participants:
+        role = "Scrum Master" if p.is_scrum_master else "voter"
+        status = "— Scrum Masters don't vote" if p.is_scrum_master else (
+            "voted" if p.name in votes else "pending"
+        )
+        lines.append(f"{p.name} ({role}): {status}")
+    return "\n".join(lines)
+
+
+@tool
 def get_votes(state: Annotated[dict, InjectedState]) -> str:
-    """Fetch current votes, per-voter list, average and spread."""
+    """Fetch current votes, per-voter list, average and spread. Do NOT
+    disclose individual votes to the team before you call reveal."""
     votes = state.get("votes") or {}
     if not votes:
         return "No votes yet."
@@ -50,9 +74,45 @@ def get_votes(state: Annotated[dict, InjectedState]) -> str:
 
 @tool
 def get_discussion(state: Annotated[dict, InjectedState]) -> str:
-    """Fetch what team members said while discussing the estimate."""
+    """Fetch the reasoning you captured while the team discussed."""
     notes = state.get("discussion_notes") or []
     return "\n".join(f"- {n}" for n in notes) if notes else "No discussion yet."
+
+
+@tool
+def reveal(
+    state: Annotated[dict, InjectedState],
+    tool_call_id: Annotated[str, InjectedToolCallId],
+) -> Command:
+    """Reveal the votes to the team. Call when you judge voting is complete
+    — normally once everyone has voted. You may then analyze the spread in
+    the same turn (get_votes -> start_discussion or propose)."""
+    return Command(
+        update={
+            "reveal_votes": True,
+            **_msg("Votes revealed to the team.", tool_call_id),
+        }
+    )
+
+
+@tool
+def add_note(
+    note: str,
+    state: Annotated[dict, InjectedState],
+    tool_call_id: Annotated[str, InjectedToolCallId],
+) -> Command:
+    """Capture a team member's substantive reasoning about the estimate —
+    call this when someone explains WHY they voted high or low (complexity,
+    risk, unknowns). Skip greetings and small talk. Prefix with the
+    speaker's name, e.g. 'Dev1: touches infra and ops'."""
+    notes = list(state.get("discussion_notes") or [])
+    notes.append(note)
+    return Command(
+        update={
+            "discussion_notes": notes,
+            **_msg(f"Note captured: {note}", tool_call_id),
+        }
+    )
 
 
 @tool
@@ -66,9 +126,7 @@ def start_discussion(
     return Command(
         update={
             "needs_discussion": True,
-            "messages": [
-                ToolMessage("Discussion requested.", tool_call_id=tool_call_id)
-            ],
+            **_msg("Discussion requested.", tool_call_id),
         }
     )
 
@@ -84,30 +142,70 @@ def propose(
     (1, 2, 3, 5, 8, 13, 21); `rationale` is your short reasoning for the team."""
     if points not in FIBONACCI_DECK:
         return Command(
-            update={
-                "messages": [
-                    ToolMessage(
-                        f"Rejected: {points} is not a Fibonacci value "
-                        f"{FIBONACCI_DECK}. Call propose again with a valid "
-                        f"number.",
-                        tool_call_id=tool_call_id,
-                    )
-                ]
-            }
+            update=_msg(
+                f"Rejected: {points} is not a Fibonacci value "
+                f"{FIBONACCI_DECK}. Call propose again with a valid "
+                f"number.",
+                tool_call_id,
+            )
         )
     return Command(
         update={
             "proposed_points": points,
             "needs_discussion": False,
-            "messages": [
-                ToolMessage(
-                    f"Proposal of {points} SP recorded. Now tell the team "
-                    f"your proposal and ask the Scrum Master to approve.",
-                    tool_call_id=tool_call_id,
-                )
-            ],
+            **_msg(
+                f"Proposal of {points} SP recorded. Now tell the team "
+                f"your proposal and ask the Scrum Master to approve.",
+                tool_call_id,
+            ),
         }
     )
 
 
-TOOLS = [get_ticket, get_votes, get_discussion, start_discussion, propose]
+@tool
+def commit_estimate(
+    points: int,
+    comment: str,
+    state: Annotated[dict, InjectedState],
+    tool_call_id: Annotated[str, InjectedToolCallId],
+) -> Command:
+    """Write the final estimate to the ticket: sets story_points and adds
+    `comment` as the ticket comment. Call this ONLY after the Scrum Master
+    approves or adjusts your proposal. Write the comment yourself —
+    summarize the votes and the reasoning that led to the estimate."""
+    if points not in FIBONACCI_DECK:
+        return Command(
+            update=_msg(
+                f"Rejected: {points} is not a Fibonacci value "
+                f"{FIBONACCI_DECK}. Call commit_estimate again with a "
+                f"valid number.",
+                tool_call_id,
+            )
+        )
+    ticket = state["ticket"]
+    store = state["store"]
+    store.set_story_points(ticket.key, points)
+    store.add_comment(ticket.key, comment)
+    return Command(
+        update={
+            "committed_points": points,
+            **_msg(
+                f"Committed {points} SP to {ticket.key}. Announce it "
+                f"to the team.",
+                tool_call_id,
+            ),
+        }
+    )
+
+
+TOOLS = [
+    get_ticket,
+    get_participants,
+    get_votes,
+    get_discussion,
+    reveal,
+    add_note,
+    start_discussion,
+    propose,
+    commit_estimate,
+]
