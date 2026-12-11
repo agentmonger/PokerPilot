@@ -53,6 +53,21 @@ export default function Room({
     let closedByUs = false
     let retries = 0
     let retryTimer: number | undefined
+    // refresh shouldn't eject you — rejoin under the stored identity
+    // (sessionStorage is per-tab: invite links in a new tab still
+    // land on the Join screen for THEIR own name)
+    const saved = sessionStorage.getItem(`scrumai.join.${sessionId}`)
+    if (saved) {
+      try {
+        const j = JSON.parse(saved)
+        joinRef.current = j
+        setName(j.name)
+        setIsSM(j.isSM)
+        setJoined(true)
+      } catch {
+        sessionStorage.removeItem(`scrumai.join.${sessionId}`)
+      }
+    }
     const connect = () => {
       const ws = new WebSocket(`${proto}://${location.host}/ws/${sessionId}`)
       wsRef.current = ws
@@ -101,6 +116,7 @@ export default function Room({
         if (wsRef.current === ws) wsRef.current = null
         else if (wsRef.current) return
         if (e.code === 4404) {
+          sessionStorage.removeItem(`scrumai.join.${sessionId}`)
           setWsDead(true)
           setError('Session not found — it may have already ended.')
           return
@@ -229,6 +245,10 @@ export default function Room({
           disabled={!myName || wsDead}
           onClick={() => {
             joinRef.current = { name: myName, isSM }
+            sessionStorage.setItem(
+              `scrumai.join.${sessionId}`,
+              JSON.stringify(joinRef.current)
+            )
             send({ action: 'join', name: myName, is_scrum_master: isSM })
             setJoined(true)
           }}
@@ -279,7 +299,11 @@ export default function Room({
               </button>
             </div>
             <button
-              onClick={onLeave}
+              onClick={() => {
+                sessionStorage.removeItem(`scrumai.join.${sessionId}`)
+                joinRef.current = null
+                onLeave()
+              }}
               className="text-sm text-slate-400 hover:text-slate-200"
             >
               ← Leave
@@ -400,12 +424,26 @@ export default function Room({
                       {t.summary}
                     </span>
                     {r?.closed ? (
-                      <button
-                        onClick={() => setViewing(t.key)}
-                        className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs hover:bg-slate-700"
-                      >
-                        View log
-                      </button>
+                      <>
+                        <button
+                          onClick={() => setViewing(t.key)}
+                          className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs hover:bg-slate-700"
+                        >
+                          View log
+                        </button>
+                        {/* uncommitted close = parked — SM can reopen it;
+                            committed is terminal (estimate is in Jira) */}
+                        {!r.committed && isSM && (
+                          <button
+                            onClick={() =>
+                              send({ action: 'pick', key: t.key })
+                            }
+                            className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold hover:bg-indigo-500"
+                          >
+                            Reopen
+                          </button>
+                        )}
+                      </>
                     ) : (
                       isSM && (
                         <button

@@ -509,35 +509,30 @@ class Meeting:
             )
             return
         key = (msg.key or "").strip()
-        existing = self._rounds.get(key)
-        if existing and existing.state.closed:
-            await ws.send_text(
-                ServerMessage(
-                    event="error",
-                    message=f"Round on {key} is already closed.",
-                ).model_dump_json()
-            )
-            return
-        active = self._round()
-        if active is not None:
-            if active.state.committed:
-                # committed rounds auto-close when the next ticket starts
-                active.state.closed = True
-            elif active.ticket.key != key:
+        target = self._rounds.get(key)
+        if target and target.state.closed:
+            if target.state.committed:
+                # committed = estimate already written to Jira — terminal
                 await ws.send_text(
                     ServerMessage(
                         event="error",
                         message=(
-                            f"Round on {active.ticket.key} is still open "
-                            "— close it or pick that ticket."
+                            f"Round on {key} is done — "
+                            f"{target.state.proposed_points} SP committed."
                         ),
                     ).model_dump_json()
                 )
                 return
-            else:
-                return  # already active
-        rnd = self._rounds.get(key)
-        if rnd is None:
+            target.state.closed = False  # reopen an unfinished round
+        active = self._round()
+        if active is not None:
+            if active is target:
+                return  # already the active round
+            if active.state.committed:
+                # committed rounds auto-close when you move on
+                active.state.closed = True
+            # unfinished rounds stay open — paused, resume on re-pick
+        if target is None:
             ticket = next(
                 (t for t in self.state.tickets if t.key == key), None
             ) or await asyncio.to_thread(self._store.get_ticket, key)
@@ -549,16 +544,20 @@ class Meeting:
                     ).model_dump_json()
                 )
                 return
-            rnd = Round(ticket, self._store, self)
-            self._rounds[key] = rnd
-            self.state.rounds[key] = rnd.state
+            target = Round(ticket, self._store, self)
+            self._rounds[key] = target
+            self.state.rounds[key] = target.state
         self.state.active_ticket = key
         await self.push_state()
-        result = await rnd._agent_turn(
-            f"The Scrum Master selected {key}. Present the ticket "
+        result = await target._agent_turn(
+            # a round with a log is being resumed — recap, don't re-present
+            "The Scrum Master switched back to this ticket — recap "
+            "where the round stands in one line."
+            if target.state.agent_log
+            else f"The Scrum Master selected {key}. Present the ticket "
             "and ask the team for votes."
         )
-        await rnd.push_agent(result["discussion"])
+        await target.push_agent(result["discussion"])
 
     async def _close(self, ws: WebSocket, msg: ClientMessage) -> None:
         name = self._connections.get(ws, "")
