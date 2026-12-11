@@ -254,7 +254,32 @@ class Meeting:
 
     async def _agent_turn(self, text: str) -> dict:
         return await self._mem.turn(
-            text, participants=self.state.participants, phase="meeting"
+            f"{self._snapshot()}\n{text}",
+            participants=self.state.participants,
+            phase="meeting",
+        )
+
+    def _snapshot(self) -> str:
+        """Ground-truth session state for the lobby agent — without it
+        the model invents ticket numbers and selections that never
+        happened ("you selected ticket #123")."""
+        if self.state.tickets:
+            listed = ", ".join(
+                f'{t.key} "{t.summary[:40]}"'
+                for t in self.state.tickets[:10]
+            )
+            pool = f"tickets listed: {listed}"
+        else:
+            pool = "no tickets searched yet"
+        done = [
+            f"{k} at {r.state.proposed_points} SP"
+            for k, r in self._rounds.items()
+            if r.state.closed
+        ]
+        tail = f"; estimated so far: {', '.join(done)}" if done else ""
+        return (
+            f"(session state: {pool}{tail}. No ticket round is open — "
+            "the Scrum Master picks a listed ticket to start one.)"
         )
 
     # ---------- broadcast helpers ----------
