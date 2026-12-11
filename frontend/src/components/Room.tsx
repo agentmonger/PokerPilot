@@ -28,6 +28,7 @@ export default function Room({
   const [name, setName] = useState('')
   const [isSM, setIsSM] = useState(false)
   const [chat, setChat] = useState('')
+  const [pm, setPm] = useState(false) // chat → private 1:1 with the facilitator
   const [error, setError] = useState<string | null>(null)
   const [wsDead, setWsDead] = useState(false)
   const [whispers, setWhispers] = useState<string[]>([])
@@ -37,6 +38,9 @@ export default function Room({
   const [asking, setAsking] = useState(false)
   // a closed round the user opened to inspect its log (active round wins)
   const [viewing, setViewing] = useState<string | null>(null)
+  // a ticket being browsed (read-only peek) — any participant can
+  // pre-read upcoming tickets without disturbing the active round
+  const [peek, setPeek] = useState<string | null>(null)
   const lastQueryRef = useRef('')
   const wsRef = useRef<WebSocket | null>(null)
   // identity captured at join — replayed on reconnect so a dropped
@@ -159,6 +163,9 @@ export default function Room({
     (viewing && state?.rounds[viewing]) ||
     null
   const roundIsActive = !!activeKey && activeKey === round?.ticket_key
+  const peeked = peek
+    ? state?.tickets.find((t) => t.key === peek)
+    : undefined
 
   // voice output lives in hooks/useAgentVoice + ../voice — delete to remove
   useAgentVoice(tts, round?.agent_log ?? state?.agent_log, whispers)
@@ -382,10 +389,12 @@ export default function Room({
               return (
                 <li
                   key={t.key}
-                  className={`flex items-center justify-between rounded-xl border p-3 ${
+                  onClick={() => setPeek(t.key)}
+                  title="Click to read the full ticket"
+                  className={`flex cursor-pointer items-center justify-between rounded-xl border p-3 ${
                     isActive
                       ? 'border-indigo-600 bg-indigo-950/40'
-                      : 'border-slate-800 bg-slate-900'
+                      : 'border-slate-800 bg-slate-900 hover:border-slate-600'
                   }`}
                 >
                   <div className="flex items-center gap-2">
@@ -426,7 +435,10 @@ export default function Room({
                     {r?.closed ? (
                       <>
                         <button
-                          onClick={() => setViewing(t.key)}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setViewing(t.key)
+                          }}
                           className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs hover:bg-slate-700"
                         >
                           View log
@@ -435,9 +447,10 @@ export default function Room({
                             committed is terminal (estimate is in Jira) */}
                         {!r.committed && isSM && (
                           <button
-                            onClick={() =>
+                            onClick={(e) => {
+                              e.stopPropagation()
                               send({ action: 'pick', key: t.key })
-                            }
+                            }}
                             className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold hover:bg-indigo-500"
                           >
                             Reopen
@@ -447,9 +460,10 @@ export default function Room({
                     ) : (
                       isSM && (
                         <button
-                          onClick={() =>
+                          onClick={(e) => {
+                            e.stopPropagation()
                             send({ action: 'pick', key: t.key })
-                          }
+                          }}
                           disabled={isActive}
                           className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold hover:bg-indigo-500 disabled:opacity-40"
                         >
@@ -716,17 +730,30 @@ export default function Room({
               </div>
             )
           })}
-          {whispers.map((w, i) => (
-            <div
-              key={`w${i}`}
-              className="whitespace-pre-wrap rounded-lg border border-dashed border-violet-700/60 bg-violet-950/40 p-2 text-sm text-violet-200"
-            >
-              <span className="mb-1 block text-xs text-violet-400">
-                private — only you see this
-              </span>
-              {w}
-            </div>
-          ))}
+          {whispers.map((w, i) => {
+            // "**You asked:** q\n\nreply" -> styled question + answer
+            const pw = w.match(/^\*\*You asked:\*\* ([\s\S]*?)\n\n([\s\S]*)$/)
+            return (
+              <div
+                key={`w${i}`}
+                className="space-y-1.5 whitespace-pre-wrap rounded-lg border border-dashed border-violet-700/60 bg-violet-950/40 p-2 text-sm text-violet-200"
+              >
+                <span className="block text-xs text-violet-400">
+                  private — only you see this
+                </span>
+                {pw ? (
+                  <>
+                    <span className="block text-violet-300/90">
+                      You: {pw[1]}
+                    </span>
+                    <span className="block">{pw[2]}</span>
+                  </>
+                ) : (
+                  w
+                )}
+              </div>
+            )
+          })}
         </div>
 
         {/* chat — goes to the active round's facilitator, or the session
@@ -737,7 +764,7 @@ export default function Room({
             onChange={(e) => setChat(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && chat.trim()) {
-                send({ action: 'chat', text: chat.trim() })
+                send({ action: 'chat', text: chat.trim(), pm })
                 setChat('')
               }
             }}
@@ -748,14 +775,30 @@ export default function Room({
             }
             className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm outline-none focus:border-indigo-500"
           />
+          <label
+            title="Private — only you see the reply (or type /pm …)"
+            className={`flex items-center gap-1.5 rounded-lg border px-2.5 text-xs ${
+              pm
+                ? 'border-violet-600 bg-violet-950/60 text-violet-300'
+                : 'border-slate-700 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <input
+              type="checkbox"
+              checked={pm}
+              onChange={(e) => setPm(e.target.checked)}
+              className="accent-violet-500"
+            />
+            private
+          </label>
           <VoiceBar
-            onText={(t) => send({ action: 'chat', text: t })}
+            onText={(t) => send({ action: 'chat', text: t, pm })}
             onError={flashError}
           />
           <button
             onClick={() => {
               if (chat.trim()) {
-                send({ action: 'chat', text: chat.trim() })
+                send({ action: 'chat', text: chat.trim(), pm })
                 setChat('')
               }
             }}
@@ -765,6 +808,94 @@ export default function Room({
           </button>
         </div>
       </div>
+
+      {/* ticket peek — read-only details for ANY listed ticket; voters
+          can pre-read upcoming work while a round runs elsewhere */}
+      {peeked && (
+        <div
+          className="fixed inset-0 z-20 flex items-center justify-center bg-black/60 p-6"
+          onClick={() => setPeek(null)}
+        >
+          <div
+            className="max-h-[80vh] w-full max-w-lg space-y-3 overflow-y-auto rounded-xl border border-slate-700 bg-slate-900 p-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono text-sm text-indigo-400">
+                  {peeked.key}
+                </span>
+                <span className="rounded bg-slate-800 px-2 py-0.5 text-xs text-slate-300">
+                  {peeked.type}
+                </span>
+                <span className="rounded bg-slate-800 px-2 py-0.5 text-xs text-slate-400">
+                  {peeked.status}
+                </span>
+                {peeked.story_points != null && (
+                  <span className="rounded bg-emerald-900 px-2 py-0.5 text-xs text-emerald-300">
+                    {peeked.story_points} SP
+                  </span>
+                )}
+                {peeked.labels.map((l) => (
+                  <span
+                    key={l}
+                    className="rounded bg-slate-800 px-2 py-0.5 text-xs text-slate-400"
+                  >
+                    {l}
+                  </span>
+                ))}
+              </div>
+              <button
+                onClick={() => setPeek(null)}
+                className="text-slate-400 hover:text-slate-200"
+              >
+                ✕
+              </button>
+            </div>
+            {peeked.key === state?.active_ticket && (
+              <p className="rounded-lg bg-amber-950/50 px-3 py-1.5 text-xs text-amber-300">
+                This is the ticket being estimated right now.
+              </p>
+            )}
+            <h3 className="font-semibold text-slate-100">
+              {peeked.summary}
+            </h3>
+            {peeked.description ? (
+              <p className="whitespace-pre-wrap text-sm text-slate-300">
+                {peeked.description}
+              </p>
+            ) : (
+              <p className="text-sm italic text-slate-500">
+                No description.
+              </p>
+            )}
+            <p className="text-xs text-slate-500">
+              {peeked.assignee
+                ? `Assignee: ${peeked.assignee}`
+                : 'Unassigned'}
+              {peeked.reporter ? ` · Reporter: ${peeked.reporter}` : ''}
+              {peeked.sprint ? ` · Sprint: ${peeked.sprint}` : ''}
+            </p>
+            {peeked.comments.length > 0 && (
+              <div>
+                <p className="mb-1 text-xs font-medium text-slate-400">
+                  Comments ({peeked.comments.length})
+                </p>
+                <ul className="space-y-1.5">
+                  {peeked.comments.map((c, i) => (
+                    <li
+                      key={i}
+                      className="rounded-lg bg-slate-800/70 p-2 text-xs text-slate-300"
+                    >
+                      {c}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   )
 }

@@ -91,6 +91,7 @@ class ClientMessage(BaseModel):
     value: Optional[int] = None          # vote value or adjusted estimate
     text: Optional[str] = None           # chat text or search query
     ask: bool = False                  # search: translate via LLM first
+    pm: bool = False                   # chat: private 1:1 with the facilitator
     key: Optional[str] = None            # pick: ticket to open a round on
 
 

@@ -248,6 +248,9 @@ class Meeting:
         self._lock = asyncio.Lock()
         self._chat_pending: list[tuple[str, str]] = []
         self._chat_gen = 0  # debounce generation — superseded flushes exit
+        # per-person 1:1 facilitator memories — private asks live in their
+        # own scope so nothing private touches a shared log or memory
+        self._private: dict[str, _AgentMemory] = {}
         # lobby-scope facilitator memory — answers questions before any
         # round opens ("what can I do here?"), separate from each round's
         self._mem = _AgentMemory(None, store, self._whisper)
@@ -746,6 +749,27 @@ class Meeting:
         if not question:
             return
         rnd = self._round()
+        # a private ask (pm flag or "/pm ..." prefix) routes to that
+        # person's own 1:1 memory — structurally invisible to everyone
+        # else; never enters any shared log or agent history. Checked
+        # BEFORE the vote shortcut: a private "8" is a question, not a vote
+        private = msg.pm or question.lower().startswith("/pm ")
+        if private:
+            # private memory is keyed by identity — anonymous "Someone"
+            # sockets would share one memory and each other's whispers
+            if not self._connections.get(ws):
+                await ws.send_text(
+                    ServerMessage(
+                        event="error",
+                        message="Join first, then ask privately.",
+                    ).model_dump_json()
+                )
+                return
+            if question.lower().startswith("/pm "):
+                question = question[4:].strip()
+            if question:
+                await self._pm(name, question)
+            return
         # a bare number typed while voting is open is a vote, not chat —
         # route it through _vote so all guards (SM, Fibonacci) apply
         if (
@@ -766,6 +790,42 @@ class Meeting:
         self._chat_pending.append((name, question))
         self._chat_gen += 1
         asyncio.create_task(self._flush_chat(self._chat_gen))
+
+    async def _pm(self, name: str, question: str) -> None:
+        """Private 1:1 ask — routed to that person's own memory. The
+        whisper delivery is bound to THEIR socket by construction: even
+        if the model calls whisper(to=someone-else), it can only reach
+        the asker. Nothing lands in any shared log."""
+        mem = self._private.get(name)
+        if mem is None:
+            mem = _AgentMemory(
+                None,
+                self._store,
+                # bound delivery — this memory can only whisper its owner
+                lambda _to, t: self._whisper(name, t),
+            )
+            self._private[name] = mem
+        # private asks may inspect the live ticket via tools
+        rnd = self._round()
+        mem._agent["ticket"] = rnd.ticket if rnd is not None else None
+        try:
+            result = await mem.turn(
+                # same ground-truth snapshot as the lobby — keeps the
+                # private agent from confabulating session state
+                f"{self._snapshot()}\n{name} asks privately: {question}",
+                participants=self.state.participants,
+                phase="private",
+            )
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            await self._whisper(
+                name, "The facilitator hit an error — check the backend log."
+            )
+            return
+        reply = result.get("discussion")
+        if reply:
+            await self._whisper(name, f"**You asked:** {question}\n\n{reply}")
 
     async def _flush_chat(self, gen: int) -> None:
         """Debounce window: wait, then batch every queued chat into a

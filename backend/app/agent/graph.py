@@ -62,7 +62,7 @@ def _get_llm():
 # ---------------------------------------------------------------------------
 
 class AgentState(TypedDict, total=False):
-    ticket: Ticket
+    ticket: Ticket | None        # None in lobby/private scopes — no round open
     store: object                  # JiraClient — injected for commit_estimate
     votes: dict[str, int]          # voter -> points
     participants: list             # Participant objects in the room

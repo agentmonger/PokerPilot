@@ -37,8 +37,8 @@ restart Ollama → `100% GPU`.
 ## Architecture map
 
 - `backend/app/main.py` — REST + WS routing, CORS, store/rooms wiring
-- `backend/app/ws.py` — `Meeting` (the session: connections, participants, shared ticket pool, join/search/pick/close/chat routing) + `Round` (per-ticket estimation sub-session: phase machine + its OWN agent memory). `Round._agent_turn` is the ONLY caller of the agent; owns vote guards, whisper delivery, chat debounce, history compaction, whisper scrubbing
-- `backend/app/agent/graph.py` — ReAct loop (agent ⇄ ToolNode); `agent_step` is the only entry point, raises if Ollama is down; `_repair_tool_calls` converts leaked text tool-calls into real ones
+- `backend/app/ws.py` — `Meeting` (the session: connections, participants, shared ticket pool, join/search/pick/close/chat routing) + `Round` (per-ticket estimation sub-session: phase machine). `_AgentMemory` = one scope of facilitator memory (history, compaction, whisper scrubbing); three scopes exist: lobby (`Meeting._mem`, answers pre-round questions), per-round (`Round._mem`), and per-person private (`Meeting._private[name]` — whisper bound to the owner's socket, structurally private)
+- `backend/app/agent/graph.py` — ReAct loop (agent ⇄ ToolNode); `agent_step` is the only entry point, raises if Ollama is down; `_repair_tool_calls` converts leaked text tool-calls AND narrated proposals into real ones
 - `backend/app/agent/tools.py` — the agent's 10 tools: get_ticket/get_participants/get_votes/get_discussion (reads), reveal/add_note/start_discussion/propose/commit_estimate/whisper (writes, validated)
 - `backend/app/agent/prompts.py` — SYSTEM_PROMPT constant (role rules, chat-vs-vote, whisper etiquette)
 - `backend/app/voice.py` — self-contained faster-whisper transcriber + `/api/transcribe` router (ctranslate2 pinned 4.5.0 — 4.9+ segfaults on this CPU)
@@ -54,7 +54,8 @@ restart Ollama → `100% GPU`.
 ## Conventions / gotchas
 
 - **NEVER commit without explicit user approval** — always ask first.
-- WS actions (client→server): join, search, pick, close (SM-only) + vote, approve, adjust, propose, chat (round actions, gated by the round's `SessionPhase`). Chat with no open round lands in the session log (no LLM).
+- WS actions (client→server): join, search, pick, close (SM-only) + vote, approve, adjust, propose, chat (round actions, gated by the round's `SessionPhase`). `pick` switches freely between open rounds (paused ones resume); closed-uncommitted rounds reopen on pick; committed is terminal. `chat` with `pm: true` or a `/pm ` prefix = private ask → per-person memory → whispered back, requires a joined name. Public chat with no open round is answered by the lobby agent. All blocking Jira/LLM calls run via `asyncio.to_thread` — never call them inline on the loop.
+- Frontend: invite URL is a copyable field in the header; click a ticket row for a read-only peek (details+comments); identity persists in `sessionStorage` per session (refresh rejoins; per-tab, cleared on Leave/4404); ws reconnects with backoff and replays join.
 - Env tuning knobs (lazy-read): AGENT_HISTORY_TURNS (default 8), CHAT_DEBOUNCE_SEC (default 2.0), WHISPER_MODEL, WHISPER_DEVICE.
 - Windows: multiple uvicorn processes CAN bind the same port (SO_REUSEADDR) — check `netstat -ano | grep :8001` for orphans if behavior seems stale.
 - Planning doc for AI-driven features: `docs/PLAN-ai-facilitator.md`.

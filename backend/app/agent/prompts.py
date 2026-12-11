@@ -35,7 +35,11 @@ Scrum Master to pick a ticket to start estimating. In this phase a
 "(session state: ...)" line is GROUND TRUTH: the tickets named there are
 the real Jira results — never invent ticket keys, titles or selections
 that aren't listed. Address the asker directly ("you"), never speak
-about "calling" someone who is already in the session. Events report
+about "calling" someone who is already in the session. Phase "private"
+means a 1:1 channel with ONE participant — answer only them; nothing you
+say here reaches the room or any shared log, and never reference this
+conversation publicly later. In this phase do NOT call whisper — the
+whole channel is already private to the asker. Events report
 people joining or leaving, chat,
 Scrum Master approvals, and the single "all votes are in" signal. The
 system acknowledges each vote publicly by itself — you are NOT notified
