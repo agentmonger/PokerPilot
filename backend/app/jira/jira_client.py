@@ -8,6 +8,7 @@ Document Format — flattened to plain text on read, wrapped back on write.
 from __future__ import annotations
 
 import os
+import re
 from typing import Optional
 
 import requests
@@ -55,6 +56,26 @@ class JiraRestClient:
         self._auth = (os.environ["JIRA_EMAIL"], os.environ["JIRA_API_TOKEN"])
         self._jql = os.getenv("JIRA_JQL", "ORDER BY created DESC")
         self._sp_field = os.getenv("JIRA_STORY_POINTS_FIELD") or self._detect_sp_field()
+        self._statuses: Optional[list[str]] = None
+
+    def project_key(self) -> Optional[str]:
+        """Project key parsed from the configured JQL (e.g. 'SCRUM')."""
+        m = re.search(r'project\s*=\s*"?(\w+)"?', self._jql, re.I)
+        return m.group(1) if m else None
+
+    def list_statuses(self) -> list[str]:
+        """Status names configured on this project — cached; they rarely
+        change. Used to teach the NL->JQL translator real names."""
+        if self._statuses is None:
+            key = self.project_key()
+            if not key:
+                self._statuses = []
+                return self._statuses
+            data = self._req("GET", f"/project/{key}/statuses").json()
+            self._statuses = sorted(
+                {s["name"] for it in data for s in it["statuses"]}
+            )
+        return self._statuses
 
     # ---------- http helpers ----------
 

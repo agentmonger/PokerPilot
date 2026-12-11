@@ -73,7 +73,11 @@ def ask_tickets(req: AskRequest) -> dict:
     from app.jira.nl_query import to_jql
 
     try:
-        jql = to_jql(req.text)
+        statuses = store.list_statuses()
+    except Exception:
+        statuses = []
+    try:
+        jql = to_jql(req.text, statuses=statuses)
     except RuntimeError as e:
         raise HTTPException(503, str(e)) from e
     try:
@@ -96,15 +100,9 @@ def get_ticket(key: str) -> Ticket:
     return ticket
 
 
-class CreateSessionRequest(BaseModel):
-    ticket_key: str
-
-
 @app.post("/api/sessions")
-def create_session(req: CreateSessionRequest) -> dict:
-    room = rooms.create(req.ticket_key)
-    if room is None:
-        raise HTTPException(404, f"Ticket {req.ticket_key} not found")
+def create_session() -> dict:
+    room = rooms.create()
     return {"session_id": room.state.session_id}
 
 

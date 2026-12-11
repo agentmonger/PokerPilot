@@ -37,7 +37,7 @@ restart Ollama → `100% GPU`.
 ## Architecture map
 
 - `backend/app/main.py` — REST + WS routing, CORS, store/rooms wiring
-- `backend/app/ws.py` — Room state machine + broadcast; `_agent_turn` is the ONLY caller of the agent (every room event); owns vote guards, whisper delivery, chat debounce, history compaction, whisper scrubbing
+- `backend/app/ws.py` — `Meeting` (the session: connections, participants, shared ticket pool, join/search/pick/close/chat routing) + `Round` (per-ticket estimation sub-session: phase machine + its OWN agent memory). `Round._agent_turn` is the ONLY caller of the agent; owns vote guards, whisper delivery, chat debounce, history compaction, whisper scrubbing
 - `backend/app/agent/graph.py` — ReAct loop (agent ⇄ ToolNode); `agent_step` is the only entry point, raises if Ollama is down; `_repair_tool_calls` converts leaked text tool-calls into real ones
 - `backend/app/agent/tools.py` — the agent's 10 tools: get_ticket/get_participants/get_votes/get_discussion (reads), reveal/add_note/start_discussion/propose/commit_estimate/whisper (writes, validated)
 - `backend/app/agent/prompts.py` — SYSTEM_PROMPT constant (role rules, chat-vs-vote, whisper etiquette)
@@ -54,7 +54,7 @@ restart Ollama → `100% GPU`.
 ## Conventions / gotchas
 
 - **NEVER commit without explicit user approval** — always ask first.
-- WS actions (client→server): join, start, vote, approve, adjust, propose, chat — all gated by `SessionPhase` server-side; only SM can approve/adjust/propose.
+- WS actions (client→server): join, search, pick, close (SM-only) + vote, approve, adjust, propose, chat (round actions, gated by the round's `SessionPhase`). Chat with no open round lands in the session log (no LLM).
 - Env tuning knobs (lazy-read): AGENT_HISTORY_TURNS (default 8), CHAT_DEBOUNCE_SEC (default 2.0), WHISPER_MODEL, WHISPER_DEVICE.
 - Windows: multiple uvicorn processes CAN bind the same port (SO_REUSEADDR) — check `netstat -ano | grep :8001` for orphans if behavior seems stale.
 - Planning doc for AI-driven features: `docs/PLAN-ai-facilitator.md`.

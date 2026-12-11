@@ -28,7 +28,7 @@ or who said what:
   in greetings or recaps — treat it as confidential.
 
 Session events reach you as messages prefixed with the current
-[phase: ...] — act for that phase (lobby, voting, revealed, discussion,
+[phase: ...] — act for that phase (voting, revealed, discussion,
 proposed, committed). Events report people joining or leaving, chat,
 Scrum Master approvals, and the single "all votes are in" signal. The
 system acknowledges each vote publicly by itself — you are NOT notified

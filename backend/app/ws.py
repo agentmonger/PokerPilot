@@ -1,8 +1,16 @@
-"""Planning-poker room manager: sessions, connections, phase transitions."""
+"""Sessions and rooms.
+
+A SESSION is the meeting: participants join once via the invite link,
+the Scrum Master searches Jira inside it, and each ticket gets its own
+ROUND — a ticket-bound estimation sub-session with its own facilitator
+memory. Closing a round returns everyone to the shared ticket list; the
+session keeps a summary of every covered ticket.
+"""
 from __future__ import annotations
 
 import asyncio
 import os
+import re
 import uuid
 from typing import Optional
 
@@ -17,6 +25,7 @@ from app.models import (
     ClientMessage,
     FIBONACCI_DECK,
     Participant,
+    RoundState,
     ServerMessage,
     SessionPhase,
     SessionState,
@@ -44,18 +53,23 @@ def _chat_debounce() -> float:
     return _env_float("CHAT_DEBOUNCE_SEC", 2.0)
 
 
-class Room:
-    """One planning-poker session: state + connected websockets."""
+def _to_jql(text: str) -> str:
+    """Plain words -> summary search; JQL operators -> pass through."""
+    if re.search(r"[=~()]|\s(in|and|or|not|is)\s", text, re.I):
+        return text
+    return f'summary ~ "{text.replace(chr(34), "")}"'
 
-    def __init__(self, session_id: str, ticket: Ticket, store: JiraClient):
-        self.state = SessionState(session_id=session_id, ticket_key=ticket.key)
+
+class Round:
+    """One ticket's estimation round — its own phase machine and
+    facilitator memory. Participants/broadcast live on the Meeting."""
+
+    def __init__(self, ticket: Ticket, store: JiraClient, meeting: "Meeting"):
+        self.state = RoundState(ticket_key=ticket.key)
         self.ticket = ticket
         self._store = store
-        self._connections: dict[WebSocket, str] = {}  # ws -> participant name
-        self._lock = asyncio.Lock()
+        self._meeting = meeting
         self._scrub_idx = 0  # messages before this index are whisper-clean
-        self._chat_pending: list[tuple[str, str]] = []
-        self._chat_gen = 0  # debounce generation — superseded flushes exit
         # agent-side state: conversation memory + session context for tools
         self._agent: AgentState = {
             "ticket": ticket,
@@ -66,10 +80,10 @@ class Room:
     # ---------- agent turn ----------
 
     async def _agent_turn(self, text: str) -> dict:
-        """Feed one session event to the facilitator agent. The agent
+        """Feed one round event to the facilitator agent. The agent
         fetches whatever data it needs via tools and replies."""
         self._agent["votes"] = self.state.votes
-        self._agent["participants"] = self.state.participants
+        self._agent["participants"] = self._meeting.state.participants
         self._agent["discussion_notes"] = self.state.discussion_notes
         # per-turn decision flags — set fresh by the agent's tool calls
         self._agent["needs_discussion"] = False
@@ -114,7 +128,7 @@ class Room:
         )
         # private messages the agent chose to send via whisper
         for w in result.get("whispers") or []:
-            await self._whisper(w["to"], w["text"])
+            await self._meeting._whisper(w["to"], w["text"])
         if result.get("whispers"):
             self._scrub_whispers()
         return result
@@ -165,6 +179,47 @@ class Room:
             )
         self._scrub_idx = len(msgs)
 
+    async def push_agent(self, text: str | None) -> None:
+        if not text:
+            return  # whisper-only turns produce no public message
+        self.state.agent_log.append(text)
+        await self._meeting._broadcast(
+            ServerMessage(
+                event="agent", message=text, state=self._meeting.state
+            )
+        )
+
+    # ---------- round-level outcomes ----------
+
+    def _apply_result(self, result: dict) -> bool:
+        """Advance the phase machine from the agent's decisions.
+        Returns True if the round reached COMMITTED."""
+        if result.get("needs_discussion"):
+            self.state.phase = SessionPhase.DISCUSSION
+        elif result.get("proposed_points") is not None:
+            self.state.proposed_points = result["proposed_points"]
+            self.state.phase = SessionPhase.PROPOSED
+        if result.get("committed_points") is not None:
+            self.state.proposed_points = result["committed_points"]
+            self.state.phase = SessionPhase.COMMITTED
+            self.state.committed = True
+            return True
+        return False
+
+
+class Meeting:
+    """One estimation session: participants, the ticket pool, and the
+    per-ticket rounds. Owns connections, broadcast and routing."""
+
+    def __init__(self, session_id: str, store: JiraClient):
+        self.state = SessionState(session_id=session_id)
+        self._store = store
+        self._connections: dict[WebSocket, str] = {}  # ws -> participant name
+        self._rounds: dict[str, Round] = {}           # ticket_key -> Round
+        self._lock = asyncio.Lock()
+        self._chat_pending: list[tuple[str, str]] = []
+        self._chat_gen = 0  # debounce generation — superseded flushes exit
+
     # ---------- broadcast helpers ----------
 
     async def _broadcast(self, msg: ServerMessage) -> None:
@@ -182,9 +237,9 @@ class Room:
             ServerMessage(event="state", state=self.state)
         )
 
-    async def push_agent(self, text: str | None) -> None:
-        if not text:
-            return  # whisper-only turns produce no public message
+    async def _line(self, text: str) -> None:
+        """Session-level log line (joins, picks, closes) — deterministic,
+        no LLM. The facilitator only speaks inside rounds."""
         self.state.agent_log.append(text)
         await self._broadcast(
             ServerMessage(event="agent", message=text, state=self.state)
@@ -192,7 +247,7 @@ class Room:
 
     async def _whisper(self, name: str, text: str) -> None:
         """Send an agent message to ONE participant's socket — never lands
-        in agent_log, so the rest of the room never sees it."""
+        in any log, so the rest of the session never sees it."""
         for ws, n in self._connections.items():
             if n == name:
                 try:
@@ -203,6 +258,11 @@ class Room:
                     )
                 except Exception:
                     pass
+
+    def _round(self) -> Optional[Round]:
+        """The currently open round, if any."""
+        key = self.state.active_ticket
+        return self._rounds.get(key) if key else None
 
     # ---------- connection lifecycle ----------
 
@@ -220,37 +280,36 @@ class Room:
         self.state.participants = [
             p for p in self.state.participants if p.name != name
         ]
-        self.state.votes.pop(name, None)
-        event = f"{name} left the session."
-        # if the leaver was the last pending voter, the remaining votes
-        # are now complete — fold the reveal signal into the same turn
-        complete = False
-        if self.state.phase == SessionPhase.VOTING:
-            voters = [
-                p.name
-                for p in self.state.participants
-                if not p.is_scrum_master
-            ]
-            complete = bool(voters) and all(
-                n in self.state.votes for n in voters
-            )
-            if complete:
-                event += (
-                    " All remaining votes are in. Call reveal, then "
-                    "decide whether the spread needs discussion or you "
-                    "can propose an estimate."
+        rnd = self._round()
+        if rnd is not None:
+            rnd.state.votes.pop(name, None)
+            event = f"{name} left the session."
+            # if the leaver was the last pending voter, the remaining
+            # votes are now complete — fold the reveal signal into the
+            # same turn
+            complete = False
+            if rnd.state.phase == SessionPhase.VOTING:
+                voters = [
+                    p.name
+                    for p in self.state.participants
+                    if not p.is_scrum_master
+                ]
+                complete = bool(voters) and all(
+                    n in rnd.state.votes for n in voters
                 )
-        result = await self._agent_turn(event)
-        if complete:
+                if complete:
+                    event += (
+                        " All remaining votes are in. Call reveal, then "
+                        "decide whether the spread needs discussion or "
+                        "you can propose an estimate."
+                    )
+            result = await rnd._agent_turn(event)
             if result.get("reveal_votes"):
-                self.state.phase = SessionPhase.REVEALED
-                await self.push_state()
-            if result.get("needs_discussion"):
-                self.state.phase = SessionPhase.DISCUSSION
-            elif result.get("proposed_points") is not None:
-                self.state.proposed_points = result["proposed_points"]
-                self.state.phase = SessionPhase.PROPOSED
-        await self.push_agent(result["discussion"])
+                rnd.state.phase = SessionPhase.REVEALED
+            rnd._apply_result(result)
+            await rnd.push_agent(result["discussion"])
+        else:
+            await self._line(f"{name} left the session.")
 
     # ---------- client actions ----------
 
@@ -258,7 +317,9 @@ class Room:
         async with self._lock:
             handler = {
                 "join": self._join,
-                "start": self._start,
+                "search": self._search,
+                "pick": self._pick,
+                "close": self._close,
                 "vote": self._vote,
                 "approve": self._approve,
                 "adjust": self._adjust,
@@ -280,6 +341,8 @@ class Room:
             for p in self.state.participants
         )
 
+    # ---------- session-level actions ----------
+
     async def _join(self, ws: WebSocket, msg: ClientMessage) -> None:
         name = (msg.name or "").strip()
         if not name:
@@ -297,18 +360,25 @@ class Room:
             self.state.participants = [
                 p for p in self.state.participants if p.name != prev
             ]
-            v = self.state.votes.pop(prev, None)
-            if v is not None:
-                self.state.votes.setdefault(name, v)
+            rnd = self._round()
+            if rnd is not None:
+                v = rnd.state.votes.pop(prev, None)
+                if v is not None:
+                    rnd.state.votes.setdefault(name, v)
         if not any(p.name == name for p in self.state.participants):
             self.state.participants.append(
                 Participant(name=name, is_scrum_master=msg.is_scrum_master)
             )
             role = "Scrum Master" if msg.is_scrum_master else "team member"
-            result = await self._agent_turn(
-                f"{name} joined the session as {role}."
-            )
-            await self.push_agent(result["discussion"])
+            rnd = self._round()
+            if rnd is not None:
+                # mid-round join — the round's facilitator greets in context
+                result = await rnd._agent_turn(
+                    f"{name} joined the session as {role}."
+                )
+                await rnd.push_agent(result["discussion"])
+            else:
+                await self._line(f"{name} joined as {role}.")
         else:
             # re-joining under the same name — just update role/socket
             for p in self.state.participants:
@@ -316,20 +386,142 @@ class Room:
                     p.is_scrum_master = msg.is_scrum_master
             await self.push_state()
 
-    async def _start(self, ws: WebSocket, msg: ClientMessage) -> None:
-        if self.state.phase != SessionPhase.LOBBY:
+    async def _search(self, ws: WebSocket, msg: ClientMessage) -> None:
+        name = self._connections.get(ws, "")
+        if not self._is_sm(name):
+            await ws.send_text(
+                ServerMessage(
+                    event="error",
+                    message="Only the Scrum Master searches tickets.",
+                ).model_dump_json()
+            )
             return
-        self.state.phase = SessionPhase.VOTING
-        self.state.votes = {}
+        text = (msg.text or "").strip()
+        if not text:
+            if msg.ask:
+                return
+            jql: str | None = None  # empty -> the configured default JQL
+        elif msg.ask:
+            from app.jira.nl_query import to_jql
+
+            try:
+                statuses = self._store.list_statuses()
+            except Exception:
+                statuses = []
+            try:
+                jql = to_jql(text, statuses=statuses)
+            except RuntimeError as e:
+                await ws.send_text(
+                    ServerMessage(
+                        event="error", message=str(e)
+                    ).model_dump_json()
+                )
+                return
+        else:
+            jql = _to_jql(text)
+        try:
+            tickets = self._store.list_tickets(jql)
+        except Exception as e:
+            await ws.send_text(
+                ServerMessage(
+                    event="error",
+                    message=f"Ticket query failed ({jql}): {e}",
+                ).model_dump_json()
+            )
+            return
+        self.state.tickets = tickets
+        self.state.last_query = jql or "project backlog (default)"
         await self.push_state()
-        result = await self._agent_turn(
-            "A new round has started. Present the ticket to the team "
-            "and ask for votes.",
+
+    async def _pick(self, ws: WebSocket, msg: ClientMessage) -> None:
+        name = self._connections.get(ws, "")
+        if not self._is_sm(name):
+            await ws.send_text(
+                ServerMessage(
+                    event="error",
+                    message="Only the Scrum Master picks the ticket.",
+                ).model_dump_json()
+            )
+            return
+        key = (msg.key or "").strip()
+        existing = self._rounds.get(key)
+        if existing and existing.state.closed:
+            await ws.send_text(
+                ServerMessage(
+                    event="error",
+                    message=f"Round on {key} is already closed.",
+                ).model_dump_json()
+            )
+            return
+        active = self._round()
+        if active is not None:
+            if active.state.committed:
+                # committed rounds auto-close when the next ticket starts
+                active.state.closed = True
+            elif active.ticket.key != key:
+                await ws.send_text(
+                    ServerMessage(
+                        event="error",
+                        message=(
+                            f"Round on {active.ticket.key} is still open "
+                            "— close it or pick that ticket."
+                        ),
+                    ).model_dump_json()
+                )
+                return
+            else:
+                return  # already active
+        rnd = self._rounds.get(key)
+        if rnd is None:
+            ticket = next(
+                (t for t in self.state.tickets if t.key == key), None
+            ) or self._store.get_ticket(key)
+            if ticket is None:
+                await ws.send_text(
+                    ServerMessage(
+                        event="error",
+                        message=f"Ticket {key} not found.",
+                    ).model_dump_json()
+                )
+                return
+            rnd = Round(ticket, self._store, self)
+            self._rounds[key] = rnd
+            self.state.rounds[key] = rnd.state
+        self.state.active_ticket = key
+        await self.push_state()
+        result = await rnd._agent_turn(
+            f"The Scrum Master selected {key}. Present the ticket "
+            "and ask the team for votes."
         )
-        await self.push_agent(result["discussion"])
+        await rnd.push_agent(result["discussion"])
+
+    async def _close(self, ws: WebSocket, msg: ClientMessage) -> None:
+        name = self._connections.get(ws, "")
+        if not self._is_sm(name):
+            await ws.send_text(
+                ServerMessage(
+                    event="error",
+                    message="Only the Scrum Master closes rounds.",
+                ).model_dump_json()
+            )
+            return
+        rnd = self._round()
+        if rnd is None:
+            return
+        result = await rnd._agent_turn(
+            "The Scrum Master is closing this round — wrap it up in "
+            "one line."
+        )
+        await rnd.push_agent(result["discussion"])
+        rnd.state.closed = True
+        self.state.active_ticket = None
+        await self.push_state()
+
+    # ---------- round-level actions ----------
 
     async def _vote(self, ws: WebSocket, msg: ClientMessage) -> None:
-        if self.state.phase != SessionPhase.VOTING:
+        rnd = self._round()
+        if rnd is None or rnd.state.phase != SessionPhase.VOTING:
             await ws.send_text(
                 ServerMessage(
                     event="error", message="Voting is not open."
@@ -367,35 +559,34 @@ class Room:
                 ).model_dump_json()
             )
             return
-        self.state.votes[name] = msg.value
+        rnd.state.votes[name] = msg.value
         voters = [
-            p.name for p in self.state.participants if not p.is_scrum_master
+            p.name
+            for p in self.state.participants
+            if not p.is_scrum_master
         ]
-        pending = [n for n in voters if n not in self.state.votes]
+        pending = [n for n in voters if n not in rnd.state.votes]
         if pending:
             # generic ack — the agent only wakes once voting is complete
-            await self.push_agent(
+            await rnd.push_agent(
                 f"{name} voted. Waiting on: {', '.join(pending)}."
             )
             return
         # all votes in -> the agent reveals and analyzes
-        result = await self._agent_turn(
+        result = await rnd._agent_turn(
             "All votes are in. Call reveal, then decide whether the "
             "spread needs discussion or you can propose an estimate."
         )
         if result.get("reveal_votes"):
-            self.state.phase = SessionPhase.REVEALED
+            rnd.state.phase = SessionPhase.REVEALED
             await self.push_state()
-        if result.get("needs_discussion"):
-            self.state.phase = SessionPhase.DISCUSSION
-        elif result.get("proposed_points") is not None:
-            self.state.proposed_points = result["proposed_points"]
-            self.state.phase = SessionPhase.PROPOSED
-        await self.push_agent(result["discussion"])
+        rnd._apply_result(result)
+        await rnd.push_agent(result["discussion"])
 
     async def _approve(self, ws: WebSocket, msg: ClientMessage) -> None:
         name = self._connections.get(ws, "")
-        if self.state.phase != SessionPhase.PROPOSED:
+        rnd = self._round()
+        if rnd is None or rnd.state.phase != SessionPhase.PROPOSED:
             return
         if not self._is_sm(name):
             await ws.send_text(
@@ -405,18 +596,29 @@ class Room:
                 ).model_dump_json()
             )
             return
-        result = await self._agent_turn(
+        result = await rnd._agent_turn(
             f"Scrum Master {name} approved your estimate of "
-            f"{self.state.proposed_points} story points. Commit it to "
+            f"{rnd.state.proposed_points} story points. Commit it to "
             f"the ticket with commit_estimate."
         )
-        if result.get("committed_points") is not None:
-            await self._finish_commit(result["committed_points"])
-        await self.push_agent(result["discussion"])
+        committed = rnd._apply_result(result)
+        if committed:
+            await self._broadcast(
+                ServerMessage(
+                    event="committed",
+                    message=(
+                        f"{rnd.ticket.key} estimated at "
+                        f"{rnd.state.proposed_points} SP"
+                    ),
+                    state=self.state,
+                )
+            )
+        await rnd.push_agent(result["discussion"])
 
     async def _adjust(self, ws: WebSocket, msg: ClientMessage) -> None:
         name = self._connections.get(ws, "")
-        if self.state.phase != SessionPhase.PROPOSED:
+        rnd = self._round()
+        if rnd is None or rnd.state.phase != SessionPhase.PROPOSED:
             return
         if not self._is_sm(name):
             await ws.send_text(
@@ -434,17 +636,27 @@ class Room:
                 ).model_dump_json()
             )
             return
-        result = await self._agent_turn(
+        result = await rnd._agent_turn(
             f"Scrum Master {name} adjusted the estimate to {msg.value} "
             f"story points. Commit it to the ticket with commit_estimate."
         )
-        if result.get("committed_points") is not None:
-            await self._finish_commit(result["committed_points"])
-        await self.push_agent(result["discussion"])
+        committed = rnd._apply_result(result)
+        if committed:
+            await self._broadcast(
+                ServerMessage(
+                    event="committed",
+                    message=(
+                        f"{rnd.ticket.key} estimated at {msg.value} SP"
+                    ),
+                    state=self.state,
+                )
+            )
+        await rnd.push_agent(result["discussion"])
 
     async def _propose(self, ws: WebSocket, msg: ClientMessage) -> None:
         name = self._connections.get(ws, "")
-        if self.state.phase not in (
+        rnd = self._round()
+        if rnd is None or rnd.state.phase not in (
             SessionPhase.DISCUSSION,
             SessionPhase.REVEALED,
         ):
@@ -457,24 +669,27 @@ class Room:
                 ).model_dump_json()
             )
             return
-        result = await self._agent_turn(
+        result = await rnd._agent_turn(
             "The Scrum Master requests your proposal now. Weigh the "
-            "votes and the discussion, then call propose.",
+            "votes and the discussion, then call propose."
         )
-        if result.get("proposed_points") is not None:
-            self.state.proposed_points = result["proposed_points"]
-            self.state.phase = SessionPhase.PROPOSED
-        await self.push_agent(result["discussion"])
+        rnd._apply_result(result)
+        await rnd.push_agent(result["discussion"])
 
     async def _chat(self, ws: WebSocket, msg: ClientMessage) -> None:
         name = self._connections.get(ws, "") or "Someone"
         question = (msg.text or "").strip()
         if not question:
             return
+        rnd = self._round()
+        if rnd is None:
+            # no round open — plain session chatter, no facilitator needed
+            await self._line(f"{name}: {question}")
+            return
         # a bare number typed while voting is open is a vote, not chat —
         # route it through _vote so all guards (SM, Fibonacci) apply
         if (
-            self.state.phase == SessionPhase.VOTING
+            rnd.state.phase == SessionPhase.VOTING
             and question.isdigit()
         ):
             await self._vote(
@@ -497,6 +712,14 @@ class Room:
         async with self._lock:
             if gen != self._chat_gen or not self._chat_pending:
                 return
+            rnd = self._round()
+            if rnd is None:
+                # round closed while messages were pending — drop to log
+                batch, self._chat_pending = self._chat_pending, []
+                for n, q in batch:
+                    self.state.agent_log.append(f"{n}: {q}")
+                await self.push_state()
+                return
             batch, self._chat_pending = self._chat_pending, []
             event = "\n".join(
                 f"[chat — opinion, not a vote] {n}: {q}"
@@ -506,7 +729,7 @@ class Room:
                 f"**{n} asked:** {q}" for n, q in batch
             )
             try:
-                result = await self._agent_turn(event)
+                result = await rnd._agent_turn(event)
             except Exception:
                 import traceback
                 traceback.print_exc()
@@ -519,44 +742,25 @@ class Room:
                 )
                 return
             reply = result.get("discussion")
-            await self.push_agent(
+            await rnd.push_agent(
                 f"{questions}\n\n{reply}" if reply else questions
             )
 
-    # ---------- commit broadcast ----------
-
-    async def _finish_commit(self, points: int) -> None:
-        """The agent already wrote to the store via commit_estimate —
-        Python only updates room state and broadcasts."""
-        self.state.proposed_points = points
-        self.state.phase = SessionPhase.COMMITTED
-        self.state.committed = True
-        await self._broadcast(
-            ServerMessage(
-                event="committed",
-                message=f"{self.ticket.key} estimated at {points} SP",
-                state=self.state,
-            )
-        )
-
 
 class RoomManager:
-    """Creates/tracks rooms; one per estimation session."""
+    """Creates/tracks sessions; one per estimation meeting."""
 
     def __init__(self, store: JiraClient):
         self._store = store
-        self._rooms: dict[str, Room] = {}
+        self._rooms: dict[str, Meeting] = {}
 
-    def create(self, ticket_key: str) -> Optional[Room]:
-        ticket = self._store.get_ticket(ticket_key)
-        if ticket is None:
-            return None
+    def create(self) -> Meeting:
         session_id = uuid.uuid4().hex[:8]
-        room = Room(session_id, ticket, self._store)
+        room = Meeting(session_id, self._store)
         self._rooms[session_id] = room
         return room
 
-    def get(self, session_id: str) -> Optional[Room]:
+    def get(self, session_id: str) -> Optional[Meeting]:
         return self._rooms.get(session_id)
 
     def list_sessions(self) -> list[SessionState]:

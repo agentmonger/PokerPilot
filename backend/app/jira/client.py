@@ -28,3 +28,8 @@ class JiraClient(Protocol):
 
     def set_assignee(self, key: str, assignee: str) -> Optional[Ticket]:
         ...
+
+    def list_statuses(self) -> list[str]:
+        """Status names valid in this project — fed to the NL→JQL
+        translator so it writes real names, not guesses."""
+        ...

@@ -1,9 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
-import type { ServerMessage, SessionState, Ticket } from '../types'
+import type { RoundState, ServerMessage, SessionState, Ticket } from '../types'
 import { FIBONACCI_DECK } from '../types'
 import { getTicket } from '../api'
 import { useAgentVoice } from '../hooks/useAgentVoice'
 import VoiceBar from './VoiceBar'
+
+// preset JQL for the in-session search — '' = the configured default
+const PRESETS: { label: string; jql: string }[] = [
+  { label: 'Project backlog', jql: '' },
+  { label: 'Unestimated', jql: '"Story point estimate" IS EMPTY' },
+  { label: 'Current sprint', jql: 'sprint in openSprints()' },
+  { label: 'To Do / Backlog', jql: 'status in ("To Do", Backlog)' },
+  { label: 'Assigned to me', jql: 'assignee = currentUser()' },
+  { label: 'Stories only', jql: 'issuetype = Story' },
+]
 
 export default function Room({
   sessionId,
@@ -23,6 +33,11 @@ export default function Room({
   const [whispers, setWhispers] = useState<string[]>([])
   const [tts, setTts] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [queryInput, setQueryInput] = useState('')
+  const [asking, setAsking] = useState(false)
+  // a closed round the user opened to inspect its log (active round wins)
+  const [viewing, setViewing] = useState<string | null>(null)
+  const lastQueryRef = useRef('')
   const wsRef = useRef<WebSocket | null>(null)
   const logRef = useRef<HTMLDivElement>(null)
 
@@ -35,6 +50,7 @@ export default function Room({
       const msg: ServerMessage = JSON.parse(e.data)
       if (msg.event === 'error') {
         setError(msg.message ?? 'Something went wrong')
+        setAsking(false)
         setTimeout(() => setError(null), 4000)
       }
       if (msg.event === 'whisper' && msg.message) {
@@ -42,7 +58,12 @@ export default function Room({
       }
       if (msg.state) {
         setState(msg.state)
-        getTicket(msg.state.ticket_key).then(setTicket).catch(() => {})
+        setAsking(false)
+        // surface the JQL that produced the current list (Ask AI results)
+        if (msg.state.last_query !== lastQueryRef.current) {
+          lastQueryRef.current = msg.state.last_query
+          setQueryInput(msg.state.last_query)
+        }
       }
     }
     // backend closes 4404 for unknown session ids — e.g. a stale invite
@@ -56,13 +77,34 @@ export default function Room({
     return () => ws.close()
   }, [sessionId])
 
+  // fetch the active ticket's details whenever the round changes
+  const activeKey = state?.active_ticket ?? null
+  useEffect(() => {
+    if (!activeKey) {
+      setTicket(null)
+      return
+    }
+    const listed = state?.tickets.find((t) => t.key === activeKey)
+    if (listed) {
+      setTicket(listed)
+      return
+    }
+    getTicket(activeKey).then(setTicket).catch(() => {})
+  }, [activeKey, state?.tickets])
+
+  const round: RoundState | null =
+    (activeKey && state?.rounds[activeKey]) ||
+    (viewing && state?.rounds[viewing]) ||
+    null
+  const roundIsActive = !!activeKey && activeKey === round?.ticket_key
+
   // voice output lives in hooks/useAgentVoice + ../voice — delete to remove
-  useAgentVoice(tts, state?.agent_log, whispers)
+  useAgentVoice(tts, round?.agent_log ?? state?.agent_log, whispers)
 
   // auto-scroll agent log
   useEffect(() => {
     logRef.current?.scrollTo(0, logRef.current.scrollHeight)
-  }, [state?.agent_log.length])
+  }, [round?.agent_log.length, state?.agent_log.length])
 
   const send = (payload: object) =>
     wsRef.current?.readyState === WebSocket.OPEN &&
@@ -90,13 +132,19 @@ export default function Room({
     setTimeout(() => setCopied(false), 2000)
   }
 
+  const search = (text: string, ask = false) => {
+    setAsking(true)
+    send({ action: 'search', text, ask })
+  }
+
   const myName = name.trim()
-  const iVoted = myName in (state?.votes ?? {})
+  const iVoted = myName in (round?.votes ?? {})
   const revealed =
-    state?.phase === 'revealed' ||
-    state?.phase === 'discussion' ||
-    state?.phase === 'proposed' ||
-    state?.phase === 'committed'
+    round?.phase === 'revealed' ||
+    round?.phase === 'discussion' ||
+    round?.phase === 'proposed' ||
+    round?.phase === 'committed'
+  const covered = Object.values(state?.rounds ?? {}).filter((r) => r.closed)
 
   if (!joined) {
     return (
@@ -139,12 +187,12 @@ export default function Room({
 
   return (
     <div className="mx-auto grid max-w-6xl grid-cols-1 gap-6 px-6 py-8 lg:grid-cols-3">
-      {/* left column: ticket + voting */}
+      {/* left column: search, tickets, active round, participants, summary */}
       <div className="space-y-6 lg:col-span-2">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">
             <h2 className="font-mono text-lg text-indigo-400">
-              {state?.ticket_key}
+              session {sessionId}
             </h2>
             <span className="rounded-full bg-indigo-950/80 px-3 py-0.5 text-xs text-indigo-300">
               You're {myName}
@@ -167,7 +215,7 @@ export default function Room({
               onClick={onLeave}
               className="text-sm text-slate-400 hover:text-slate-200"
             >
-              ← Back to tickets
+              ← Leave
             </button>
           </div>
         </div>
@@ -178,116 +226,260 @@ export default function Room({
           </div>
         )}
 
-        {ticket && (
-          <div className="rounded-xl border border-slate-800 bg-slate-900 p-5">
-            <h3 className="text-lg font-semibold">{ticket.summary}</h3>
-            <p className="mt-2 whitespace-pre-wrap text-sm text-slate-400">
-              {ticket.description}
-            </p>
-            {ticket.story_points != null && (
-              <p className="mt-3 text-sm text-emerald-400">
-                Committed: {ticket.story_points} story points
-              </p>
-            )}
-          </div>
-        )}
-
-        {/* vote cards — Scrum Masters facilitate, they don't vote */}
-        {state?.phase === 'voting' && !isSM && (
-          <div>
-            <p className="mb-2 text-sm text-slate-400">
-              {iVoted ? 'Vote cast — waiting on the team' : 'Pick a card'}
-            </p>
-            <div className="flex flex-wrap gap-3">
-              {FIBONACCI_DECK.map((v) => (
-                <button
-                  key={v}
-                  onClick={() => send({ action: 'vote', value: v })}
-                  className={`h-20 w-14 rounded-xl border text-xl font-bold transition
-                    ${
-                      state.votes[myName] === v
-                        ? 'border-indigo-400 bg-indigo-600'
-                        : 'border-slate-700 bg-slate-800 hover:border-indigo-500 hover:bg-slate-700'
-                    }`}
-                >
-                  {v}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-        {state?.phase === 'voting' && isSM && (
-          <p className="text-sm text-slate-400">
-            The team is voting — track progress in the Participants panel.
-          </p>
-        )}
-
-        {/* revealed votes */}
-        {revealed && state && (
-          <div className="rounded-xl border border-slate-800 bg-slate-900 p-5">
-            <p className="mb-3 text-sm text-slate-400">Votes</p>
-            <div className="flex flex-wrap gap-3">
-              {Object.entries(state.votes).map(([voter, v]) => (
-                <div
-                  key={voter}
-                  className="flex h-20 w-16 flex-col items-center justify-center rounded-xl border border-slate-700 bg-slate-800"
-                >
-                  <span className="text-2xl font-bold">{v}</span>
-                  <span className="max-w-full truncate px-1 text-xs text-slate-400">
-                    {voter}
-                  </span>
-                </div>
-              ))}
-            </div>
-            {state.proposed_points != null && (
-              <p className="mt-3 text-indigo-300">
-                Agent proposes <strong>{state.proposed_points} SP</strong>
-              </p>
-            )}
-          </div>
-        )}
-
-        {/* SM controls */}
+        {/* ticket search — SM only; results broadcast to the whole session */}
         {isSM && (
-          <div className="flex flex-wrap items-center gap-3">
-            {state?.phase === 'lobby' && (
-              <button
-                onClick={() => send({ action: 'start' })}
-                className="rounded-lg bg-indigo-600 px-4 py-2 font-semibold hover:bg-indigo-500"
-              >
-                Start voting
-              </button>
-            )}
-            {(state?.phase === 'revealed' ||
-              state?.phase === 'discussion') && (
-              <button
-                onClick={() => send({ action: 'propose' })}
-                className="rounded-lg bg-indigo-600 px-4 py-2 font-semibold hover:bg-indigo-500"
-              >
-                Get proposal
-              </button>
-            )}
-            {state?.phase === 'proposed' && (
-              <>
-                <button
-                  onClick={() => send({ action: 'approve' })}
-                  className="rounded-lg bg-emerald-600 px-4 py-2 font-semibold hover:bg-emerald-500"
+          <div className="flex gap-2">
+            <select
+              value=""
+              onChange={(e) => {
+                setQueryInput(e.target.value)
+                search(e.target.value)
+              }}
+              className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-slate-300"
+            >
+              {PRESETS.map((p) => (
+                <option key={p.label} value={p.jql}>
+                  {p.label}
+                </option>
+              ))}
+            </select>
+            <input
+              value={queryInput}
+              onChange={(e) => setQueryInput(e.target.value)}
+              onKeyDown={(e) =>
+                e.key === 'Enter' && search(queryInput.trim())
+              }
+              placeholder='JQL, keywords, or plain English for Ask AI'
+              className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+            />
+            <button
+              onClick={() => search(queryInput.trim())}
+              className="rounded-lg bg-slate-700 px-4 py-2 text-sm font-semibold hover:bg-slate-600"
+            >
+              Search
+            </button>
+            <button
+              onClick={() => search(queryInput.trim(), true)}
+              disabled={asking}
+              className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold hover:bg-indigo-500 disabled:opacity-40"
+              title="Let the AI translate plain English into JQL and run it"
+            >
+              {asking ? 'Thinking…' : 'Ask AI'}
+            </button>
+            <VoiceBar
+              onText={(t) => search(t, true)}
+              onError={flashError}
+            />
+          </div>
+        )}
+
+        {/* ticket list — shared across the session; SM clicks to open a round */}
+        <div>
+          {!state?.tickets.length && (
+            <p className="text-sm text-slate-500">
+              {isSM
+                ? 'Search your Jira backlog above — results are shared with the whole session.'
+                : 'Waiting for the Scrum Master to search tickets…'}
+            </p>
+          )}
+          <ul className="space-y-2">
+            {state?.tickets.map((t) => {
+              const r = state.rounds[t.key]
+              const isActive = t.key === state.active_ticket
+              return (
+                <li
+                  key={t.key}
+                  className={`flex items-center justify-between rounded-xl border p-3 ${
+                    isActive
+                      ? 'border-indigo-600 bg-indigo-950/40'
+                      : 'border-slate-800 bg-slate-900'
+                  }`}
                 >
-                  Approve {state.proposed_points} SP
-                </button>
-                <div className="flex items-center gap-2 text-sm">
-                  <span className="text-slate-400">or adjust to</span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-sm text-indigo-400">
+                      {t.key}
+                    </span>
+                    <span className="rounded bg-slate-800 px-2 py-0.5 text-xs text-slate-300">
+                      {t.type}
+                    </span>
+                    <span className="rounded bg-slate-800 px-2 py-0.5 text-xs text-slate-400">
+                      {t.status}
+                    </span>
+                    {t.story_points != null && (
+                      <span className="rounded bg-emerald-900 px-2 py-0.5 text-xs text-emerald-300">
+                        {t.story_points} SP
+                      </span>
+                    )}
+                    {isActive && (
+                      <span className="rounded bg-amber-900 px-2 py-0.5 text-xs text-amber-300">
+                        estimating
+                      </span>
+                    )}
+                    {r?.committed && (
+                      <span className="rounded bg-emerald-900 px-2 py-0.5 text-xs text-emerald-300">
+                        done — {r.proposed_points} SP
+                      </span>
+                    )}
+                    {r?.closed && !r.committed && (
+                      <span className="rounded bg-slate-700 px-2 py-0.5 text-xs text-slate-300">
+                        closed
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span className="max-w-xs truncate text-sm text-slate-300">
+                      {t.summary}
+                    </span>
+                    {r?.closed ? (
+                      <button
+                        onClick={() => setViewing(t.key)}
+                        className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs hover:bg-slate-700"
+                      >
+                        View log
+                      </button>
+                    ) : (
+                      isSM && (
+                        <button
+                          onClick={() =>
+                            send({ action: 'pick', key: t.key })
+                          }
+                          disabled={isActive}
+                          className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold hover:bg-indigo-500 disabled:opacity-40"
+                        >
+                          {isActive ? 'Active' : 'Estimate'}
+                        </button>
+                      )
+                    )}
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+        </div>
+
+        {/* the round in play — ticket, votes, controls */}
+        {round && (
+          <div className="space-y-4">
+            {round.closed && (
+              <p className="rounded-lg border border-slate-700 bg-slate-900/60 px-4 py-2 text-sm text-slate-400">
+                This round is closed
+                {round.committed &&
+                  ` — committed ${round.proposed_points} SP`}
+                . Pick the next ticket to continue.
+              </p>
+            )}
+            {ticket && roundIsActive && (
+              <div className="rounded-xl border border-slate-800 bg-slate-900 p-5">
+                <h3 className="text-lg font-semibold">
+                  {ticket.key} — {ticket.summary}
+                </h3>
+                {ticket.description && (
+                  <p className="mt-2 whitespace-pre-wrap text-sm text-slate-400">
+                    {ticket.description}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* vote cards — Scrum Masters facilitate, they don't vote */}
+            {roundIsActive && round.phase === 'voting' && !isSM && (
+              <div>
+                <p className="mb-2 text-sm text-slate-400">
+                  {iVoted ? 'Vote cast — waiting on the team' : 'Pick a card'}
+                </p>
+                <div className="flex flex-wrap gap-3">
                   {FIBONACCI_DECK.map((v) => (
                     <button
                       key={v}
-                      onClick={() => send({ action: 'adjust', value: v })}
-                      className="rounded border border-slate-700 px-2 py-1 hover:border-indigo-500"
+                      onClick={() => send({ action: 'vote', value: v })}
+                      className={`h-20 w-14 rounded-xl border text-xl font-bold transition
+                        ${
+                          round.votes[myName] === v
+                            ? 'border-indigo-400 bg-indigo-600'
+                            : 'border-slate-700 bg-slate-800 hover:border-indigo-500 hover:bg-slate-700'
+                        }`}
                     >
                       {v}
                     </button>
                   ))}
                 </div>
-              </>
+              </div>
+            )}
+            {roundIsActive && round.phase === 'voting' && isSM && (
+              <p className="text-sm text-slate-400">
+                The team is voting — track progress in the Participants
+                panel.
+              </p>
+            )}
+
+            {/* revealed votes */}
+            {revealed && (
+              <div className="rounded-xl border border-slate-800 bg-slate-900 p-5">
+                <p className="mb-3 text-sm text-slate-400">Votes</p>
+                <div className="flex flex-wrap gap-3">
+                  {Object.entries(round.votes).map(([voter, v]) => (
+                    <div
+                      key={voter}
+                      className="flex h-20 w-16 flex-col items-center justify-center rounded-xl border border-slate-700 bg-slate-800"
+                    >
+                      <span className="text-2xl font-bold">{v}</span>
+                      <span className="max-w-full truncate px-1 text-xs text-slate-400">
+                        {voter}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+                {round.proposed_points != null && (
+                  <p className="mt-3 text-indigo-300">
+                    Agent proposes <strong>{round.proposed_points} SP</strong>
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* SM round controls */}
+            {roundIsActive && isSM && (
+              <div className="flex flex-wrap items-center gap-3">
+                {(round.phase === 'revealed' ||
+                  round.phase === 'discussion') && (
+                  <button
+                    onClick={() => send({ action: 'propose' })}
+                    className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold hover:bg-indigo-500"
+                  >
+                    Get proposal
+                  </button>
+                )}
+                {round.phase === 'proposed' && (
+                  <>
+                    <button
+                      onClick={() => send({ action: 'approve' })}
+                      className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold hover:bg-emerald-500"
+                    >
+                      Approve {round.proposed_points} SP
+                    </button>
+                    <span className="text-sm text-slate-400">
+                      or adjust to
+                    </span>
+                    {FIBONACCI_DECK.map((v) => (
+                      <button
+                        key={v}
+                        onClick={() =>
+                          send({ action: 'adjust', value: v })
+                        }
+                        className="rounded border border-slate-700 px-2 py-1 text-sm hover:border-indigo-500"
+                      >
+                        {v}
+                      </button>
+                    ))}
+                  </>
+                )}
+                <button
+                  onClick={() => send({ action: 'close' })}
+                  className="rounded-lg bg-slate-700 px-4 py-2 text-sm font-semibold hover:bg-slate-600"
+                >
+                  Close round
+                </button>
+              </div>
             )}
           </div>
         )}
@@ -310,20 +502,50 @@ export default function Room({
                 {p.name}
                 {p.is_scrum_master && ' (SM)'}
                 {p.name === myName && ' ← you'}
-                {state.phase === 'voting' &&
+                {roundIsActive &&
+                  round?.phase === 'voting' &&
                   !p.is_scrum_master &&
-                  (p.name in state.votes ? ' ✓' : ' …')}
+                  (p.name in round.votes ? ' ✓' : ' …')}
               </span>
             ))}
           </div>
         </div>
+
+        {/* session summary — what we've covered so far */}
+        {covered.length > 0 && (
+          <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+            <p className="mb-2 text-sm text-slate-400">
+              Session summary ({covered.length} covered)
+            </p>
+            <ul className="space-y-1 text-sm">
+              {covered.map((r) => (
+                <li key={r.ticket_key} className="flex items-center gap-2">
+                  <span className="font-mono text-indigo-400">
+                    {r.ticket_key}
+                  </span>
+                  {r.committed ? (
+                    <span className="text-emerald-300">
+                      → {r.proposed_points} SP
+                    </span>
+                  ) : (
+                    <span className="text-slate-500">closed unestimated</span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
       </div>
 
       {/* right column: agent log + chat */}
       <div className="flex flex-col rounded-xl border border-slate-800 bg-slate-900 lg:h-[calc(100vh-6rem)]">
         <div className="flex items-center justify-between border-b border-slate-800 p-3">
           <p className="text-sm font-semibold text-slate-300">
-            Scrum Master Agent
+            {round
+              ? `${round.ticket_key} — ${round.phase}${
+                  round.closed ? ' (closed)' : ''
+                }`
+              : 'Scrum Master Agent'}
           </p>
           <button
             onClick={() => {
@@ -339,8 +561,9 @@ export default function Room({
             voice {tts ? 'on' : 'off'}
           </button>
         </div>
+
         <div ref={logRef} className="flex-1 space-y-3 overflow-y-auto p-3">
-          {state?.agent_log.map((m, i) => {
+          {(round?.agent_log ?? state?.agent_log ?? []).map((m, i) => {
             // "**name asked:** text\n\nagent reply" -> speaker + agent bubbles
             const q = m.match(
               /^\*\*(.+?) asked:\*\* ([\s\S]*?)\n\n([\s\S]*)$/
@@ -398,6 +621,9 @@ export default function Room({
             </div>
           ))}
         </div>
+
+        {/* chat — goes to the active round's facilitator, or the session
+            log when no round is open */}
         <div className="flex gap-2 border-t border-slate-800 p-3">
           <input
             value={chat}
@@ -408,7 +634,11 @@ export default function Room({
                 setChat('')
               }
             }}
-            placeholder={`Chat as ${myName || '…'} — number = vote while voting`}
+            placeholder={
+              roundIsActive
+                ? `Chat as ${myName || '…'} — number = vote while voting`
+                : `Chat as ${myName || '…'}`
+            }
             className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm outline-none focus:border-indigo-500"
           />
           <VoiceBar

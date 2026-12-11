@@ -13,7 +13,6 @@ export interface Ticket {
 }
 
 export type Phase =
-  | 'lobby'
   | 'voting'
   | 'revealed'
   | 'discussion'
@@ -25,16 +24,27 @@ export interface Participant {
   is_scrum_master: boolean
 }
 
-export interface SessionState {
-  session_id: string
+// one ticket's estimation round inside a session
+export interface RoundState {
   ticket_key: string
   phase: Phase
-  participants: Participant[]
   votes: Record<string, number>
   discussion_notes: string[]
   proposed_points: number | null
   agent_log: string[]
   committed: boolean
+  closed: boolean
+}
+
+// the meeting: participants + ticket pool + rounds
+export interface SessionState {
+  session_id: string
+  participants: Participant[]
+  tickets: Ticket[]
+  last_query: string
+  active_ticket: string | null
+  rounds: Record<string, RoundState>
+  agent_log: string[]
 }
 
 export interface ServerMessage {

@@ -9,8 +9,8 @@ approval) writes story points back to the ticket store.
 - **Agent**: LangGraph + LangChain-Ollama (Llama 3.1 8B)
 - **Backend**: FastAPI + WebSockets
 - **Frontend**: React + Vite + Tailwind CSS
-- **Ticket store**: local JSON file behind a `JiraClient` protocol
-  (real Jira REST client plugs in later — see `backend/app/jira/jira_client.py`)
+- **Ticket store**: real Jira Cloud REST (`JiraRestClient`) behind a
+  `JiraClient` protocol — estimates are written back to Jira issues
 
 ## Prerequisites
 
@@ -51,9 +51,11 @@ npm install                         # first time only
 npm run dev
 ```
 
-Open http://localhost:5173 — click **Estimate** on a ticket, join with a name
-(check "I'm the Scrum Master" for one participant), start voting, and watch the
-agent drive the session.
+Open http://localhost:5173 — **Create session**, join as Scrum Master,
+search the Jira backlog inside the room, and share the invite link.
+Teammates open the link, join, and see the same tickets. Pick a ticket
+to open its estimation round; close it and move to the next — the
+session keeps a running summary of everything covered.
 
 ## Configuration
 
@@ -67,10 +69,13 @@ All knobs live in `.env` files — no code edits needed:
 
 ## Flow
 
-`lobby → voting → revealed → proposed → committed`
+`session → pick ticket → round: voting → revealed → proposed → committed → close → next ticket`
 
-1. SM starts the round — agent presents the ticket
-2. Team votes Fibonacci cards over WebSocket
-3. Agent reveals votes, comments on spread, proposes estimate (avg → nearest Fibonacci)
-4. SM approves (or adjusts) → `story_points` + a comment are written to
-   the Jira issue via `JiraRestClient`
+1. SM creates a session and searches Jira inside it (preset / JQL /
+   natural language via Ask AI) — results broadcast to everyone
+2. SM picks a ticket — its round opens and the agent presents it
+3. Team votes Fibonacci cards over WebSocket
+4. Agent reveals votes, weighs spread + discussion, proposes via tools
+5. SM approves (or adjusts) → `story_points` + a comment are written to
+   the Jira issue via `JiraRestClient`; SM closes the round and picks
+   the next ticket

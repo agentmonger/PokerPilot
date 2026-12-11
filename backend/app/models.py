@@ -11,14 +11,17 @@ class TicketType(str, Enum):
     STORY = "Story"
     BUG = "Bug"
     TASK = "Task"
+    SUB_TASK = "Sub-task"
     SPIKE = "Spike"
 
 
 class TicketStatus(str, Enum):
     BACKLOG = "Backlog"
+    TO_DO = "To Do"
     REFINEMENT = "Refinement"
     READY = "Ready"
     IN_PROGRESS = "In Progress"
+    IN_REVIEW = "In Review"
     DONE = "Done"
 
 
@@ -38,7 +41,6 @@ class Ticket(BaseModel):
 
 
 class SessionPhase(str, Enum):
-    LOBBY = "lobby"            # waiting for team to join / SM to start round
     VOTING = "voting"          # cards open
     REVEALED = "revealed"      # votes shown, agent discusses spread
     DISCUSSION = "discussion"  # outliers asked to justify; team discusses
@@ -54,32 +56,46 @@ class Participant(BaseModel):
     is_scrum_master: bool = False
 
 
-class SessionState(BaseModel):
-    """Serializable snapshot broadcast to every client in a room."""
-    session_id: str
+class RoundState(BaseModel):
+    """One ticket's estimation round inside a session — its own phase
+    machine, votes and facilitator memory."""
     ticket_key: str
-    phase: SessionPhase = SessionPhase.LOBBY
-    participants: list[Participant] = Field(default_factory=list)
+    phase: SessionPhase = SessionPhase.VOTING
     votes: dict[str, int] = Field(default_factory=dict)  # voter -> points
-    discussion_notes: list[str] = Field(default_factory=list)  # reasoning during discussion
+    discussion_notes: list[str] = Field(default_factory=list)
     proposed_points: Optional[int] = None
     agent_log: list[str] = Field(default_factory=list)   # agent messages for UI
     committed: bool = False
+    closed: bool = False           # SM ended the round (committed or not)
+
+
+class SessionState(BaseModel):
+    """The meeting: participants + ticket pool + rounds. Broadcast to
+    every client on each state event."""
+    session_id: str
+    participants: list[Participant] = Field(default_factory=list)
+    tickets: list[Ticket] = Field(default_factory=list)  # SM's last search
+    last_query: str = ""                    # JQL that produced `tickets`
+    active_ticket: Optional[str] = None     # ticket with an open round
+    rounds: dict[str, RoundState] = Field(default_factory=dict)
+    agent_log: list[str] = Field(default_factory=list)  # session-level lines
 
 
 # ---------- WebSocket message envelopes ----------
 
 class ClientMessage(BaseModel):
     """Everything a browser client can send."""
-    action: str  # join | vote | start | approve | adjust | chat
+    action: str  # join | search | pick | close | vote | approve | adjust | propose | chat
     name: Optional[str] = None
     is_scrum_master: bool = False
     value: Optional[int] = None          # vote value or adjusted estimate
-    text: Optional[str] = None           # free-text question to the agent
+    text: Optional[str] = None           # chat text or search query
+    ask: bool = False                  # search: translate via LLM first
+    key: Optional[str] = None            # pick: ticket to open a round on
 
 
 class ServerMessage(BaseModel):
     """Everything the server pushes to clients."""
-    event: str   # state | agent | error | committed
+    event: str   # state | agent | error | committed | whisper
     state: Optional[SessionState] = None
     message: Optional[str] = None

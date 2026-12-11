@@ -87,6 +87,13 @@ _FAKE_JSON_CALL = re.compile(
     re.S,
 )
 _FAKE_BRACKET_CALL = re.compile(r"\[(\w+)\(\)\]")
+# small models also NARRATE decisions instead of calling the tool —
+# "I propose an estimate of 8". Convert that prose into a real propose
+# call or the round deadlocks (phase never reaches proposed, so the SM
+# can never approve). Restricted to deck values to avoid guessing.
+_PROSE_PROPOSE = re.compile(
+    r"\bpropos\w*\b[^.\n]{0,80}?\b(1|2|3|5|8|13|21)\b", re.I
+)
 
 
 def _repair_tool_calls(resp):
@@ -109,6 +116,14 @@ def _repair_tool_calls(resp):
         if m and m.group(1) in _TOOL_NAMES:
             name = m.group(1)
             content = content[: m.start()] + content[m.end() :]
+        else:
+            m = _PROSE_PROPOSE.search(content)
+            if m:
+                name = "propose"
+                args = {
+                    "points": int(m.group(1)),
+                    "rationale": content.strip(),
+                }
     if name is None:
         return resp
     return resp.model_copy(
@@ -133,7 +148,7 @@ def _agent_node(state: AgentState) -> dict:
             "Ollama is unreachable — the facilitator agent cannot run."
         )
     resp = llm.bind_tools(TOOLS).invoke(
-        [SystemMessage(SYSTEM_PROMPT)] + state["messages"]
+        [SystemMessage(SYSTEM_PROMPT)] + (state.get("messages") or [])
     )
     resp = _repair_tool_calls(resp)
     update: dict = {"messages": [resp]}
