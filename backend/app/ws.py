@@ -60,31 +60,34 @@ def _to_jql(text: str) -> str:
     return f'summary ~ "{text.replace(chr(34), "")}"'
 
 
-class Round:
-    """One ticket's estimation round — its own phase machine and
-    facilitator memory. Participants/broadcast live on the Meeting."""
+class _AgentMemory:
+    """One scope of facilitator memory — the meeting lobby OR one ticket
+    round. Owns the LangGraph message history, compaction and whisper
+    redaction; shared by Meeting and Round so both can run turns."""
 
-    def __init__(self, ticket: Ticket, store: JiraClient, meeting: "Meeting"):
-        self.state = RoundState(ticket_key=ticket.key)
-        self.ticket = ticket
-        self._store = store
-        self._meeting = meeting
-        self._scrub_idx = 0  # messages before this index are whisper-clean
-        # agent-side state: conversation memory + session context for tools
+    def __init__(self, ticket, store, whisper):
         self._agent: AgentState = {
-            "ticket": ticket,
+            "ticket": ticket,      # None in meeting scope — no ticket yet
             "store": store,
             "messages": [],
         }
+        self._scrub_idx = 0  # messages before this index are whisper-clean
+        self._whisper = whisper  # async (name, text) -> deliver privately
 
-    # ---------- agent turn ----------
-
-    async def _agent_turn(self, text: str) -> dict:
-        """Feed one round event to the facilitator agent. The agent
-        fetches whatever data it needs via tools and replies."""
-        self._agent["votes"] = self.state.votes
-        self._agent["participants"] = self._meeting.state.participants
-        self._agent["discussion_notes"] = self.state.discussion_notes
+    async def turn(
+        self,
+        text: str,
+        *,
+        votes: dict | None = None,
+        notes: list | None = None,
+        participants: list,
+        phase: str,
+    ) -> dict:
+        """Feed one event to the facilitator agent. The agent fetches
+        whatever data it needs via tools and replies."""
+        self._agent["votes"] = votes or {}
+        self._agent["participants"] = participants
+        self._agent["discussion_notes"] = notes or []
         # per-turn decision flags — set fresh by the agent's tool calls
         self._agent["needs_discussion"] = False
         self._agent["reveal_votes"] = False
@@ -95,9 +98,7 @@ class Round:
             *self._agent.get("messages", []),
             # phase context keeps the agent grounded — without it the
             # model guesses whether we're voting, discussing or done
-            HumanMessage(
-                f"[phase: {self.state.phase.value}] {text}"
-            ),
+            HumanMessage(f"[phase: {phase}] {text}"),
         ]
         self._compact_history()
         result = await asyncio.to_thread(agent_step, self._agent)
@@ -122,13 +123,9 @@ class Round:
             )
         if not result.get("discussion") and not result.get("whispers"):
             raise RuntimeError("The facilitator produced no response.")
-        # add_note may have appended — the agent owns what gets captured
-        self.state.discussion_notes = result.get(
-            "discussion_notes", self.state.discussion_notes
-        )
         # private messages the agent chose to send via whisper
         for w in result.get("whispers") or []:
-            await self._meeting._whisper(w["to"], w["text"])
+            await self._whisper(w["to"], w["text"])
         if result.get("whispers"):
             self._scrub_whispers()
         return result
@@ -179,6 +176,32 @@ class Round:
             )
         self._scrub_idx = len(msgs)
 
+
+class Round:
+    """One ticket's estimation round — its own phase machine and
+    facilitator memory. Participants/broadcast live on the Meeting."""
+
+    def __init__(self, ticket: Ticket, store: JiraClient, meeting: "Meeting"):
+        self.state = RoundState(ticket_key=ticket.key)
+        self.ticket = ticket
+        self._store = store
+        self._meeting = meeting
+        self._mem = _AgentMemory(ticket, store, meeting._whisper)
+
+    async def _agent_turn(self, text: str) -> dict:
+        result = await self._mem.turn(
+            text,
+            votes=self.state.votes,
+            notes=self.state.discussion_notes,
+            participants=self._meeting.state.participants,
+            phase=self.state.phase.value,
+        )
+        # add_note may have appended — the agent owns what gets captured
+        self.state.discussion_notes = result.get(
+            "discussion_notes", self.state.discussion_notes
+        )
+        return result
+
     async def push_agent(self, text: str | None) -> None:
         if not text:
             return  # whisper-only turns produce no public message
@@ -219,6 +242,14 @@ class Meeting:
         self._lock = asyncio.Lock()
         self._chat_pending: list[tuple[str, str]] = []
         self._chat_gen = 0  # debounce generation — superseded flushes exit
+        # lobby-scope facilitator memory — answers questions before any
+        # round opens ("what can I do here?"), separate from each round's
+        self._mem = _AgentMemory(None, store, self._whisper)
+
+    async def _agent_turn(self, text: str) -> dict:
+        return await self._mem.turn(
+            text, participants=self.state.participants, phase="meeting"
+        )
 
     # ---------- broadcast helpers ----------
 
@@ -682,14 +713,11 @@ class Meeting:
         if not question:
             return
         rnd = self._round()
-        if rnd is None:
-            # no round open — plain session chatter, no facilitator needed
-            await self._line(f"{name}: {question}")
-            return
         # a bare number typed while voting is open is a vote, not chat —
         # route it through _vote so all guards (SM, Fibonacci) apply
         if (
-            rnd.state.phase == SessionPhase.VOTING
+            rnd is not None
+            and rnd.state.phase == SessionPhase.VOTING
             and question.isdigit()
         ):
             await self._vote(
@@ -700,6 +728,8 @@ class Meeting:
         # reasoning worth capturing for its proposal; the explicit tag
         # stops the model from mistaking chat numbers for votes.
         # Batched via debounce — rapid chat flushes as ONE agent turn.
+        # No round open -> the meeting's own facilitator answers
+        # ("what can I do here?") instead of silently logging.
         self._chat_pending.append((name, question))
         self._chat_gen += 1
         asyncio.create_task(self._flush_chat(self._chat_gen))
@@ -713,13 +743,6 @@ class Meeting:
             if gen != self._chat_gen or not self._chat_pending:
                 return
             rnd = self._round()
-            if rnd is None:
-                # round closed while messages were pending — drop to log
-                batch, self._chat_pending = self._chat_pending, []
-                for n, q in batch:
-                    self.state.agent_log.append(f"{n}: {q}")
-                await self.push_state()
-                return
             batch, self._chat_pending = self._chat_pending, []
             event = "\n".join(
                 f"[chat — opinion, not a vote] {n}: {q}"
@@ -729,7 +752,12 @@ class Meeting:
                 f"**{n} asked:** {q}" for n, q in batch
             )
             try:
-                result = await rnd._agent_turn(event)
+                # round scope if one is open, else meeting scope
+                result = await (
+                    rnd._agent_turn(event)
+                    if rnd is not None
+                    else self._agent_turn(event)
+                )
             except Exception:
                 import traceback
                 traceback.print_exc()
@@ -742,9 +770,11 @@ class Meeting:
                 )
                 return
             reply = result.get("discussion")
-            await rnd.push_agent(
-                f"{questions}\n\n{reply}" if reply else questions
-            )
+            text = f"{questions}\n\n{reply}" if reply else questions
+            if rnd is not None:
+                await rnd.push_agent(text)
+            else:
+                await self._line(text)
 
 
 class RoomManager:

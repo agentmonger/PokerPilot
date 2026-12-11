@@ -30,7 +30,12 @@ def _msg(text: str, tool_call_id: str) -> dict:
 def get_ticket(state: Annotated[dict, InjectedState]) -> str:
     """Fetch the ticket being estimated (key, summary, type, labels,
     description). Call this before presenting or analyzing."""
-    t = state["ticket"]
+    t = state.get("ticket")
+    if t is None:
+        return (
+            "No ticket selected yet — the Scrum Master picks one "
+            "to open a round."
+        )
     return (
         f"{t.key} — {t.summary}\n"
         f"Type: {t.type.value} | Labels: {', '.join(t.labels) or 'none'}\n"
