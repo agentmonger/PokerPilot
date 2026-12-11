@@ -13,7 +13,10 @@ read back from state["discussion"].
 """
 from __future__ import annotations
 
+import json
 import os
+import re
+import uuid
 from typing import Annotated, TypedDict
 
 from langchain_core.messages import SystemMessage
@@ -65,17 +68,73 @@ class AgentState(TypedDict, total=False):
     discussion_notes: list[str]    # reasoning the agent captured via add_note
     messages: Annotated[list, add_messages]
     discussion: str                # agent's latest spoken message
-    proposed_points: int           # set by the propose tool
+    proposed_points: int | None    # set by the propose tool
     needs_discussion: bool         # set by the start_discussion tool
     reveal_votes: bool             # set by the reveal tool
-    committed_points: int          # set by the commit_estimate tool
+    committed_points: int | None   # set by the commit_estimate tool
+
+
+# small models sometimes emit a tool call as raw text instead of a real
+# tool_call — e.g. {"name": "propose", "parameters": {"points": 8}} or
+# "[get_votes()]". Detect the pattern and convert it into a real call so
+# the intent is honored through ToolNode (whose validation also teaches
+# the model the correct schema on failure).
+_TOOL_NAMES = {t.name for t in TOOLS}
+_FAKE_JSON_CALL = re.compile(
+    r'\{\s*"name"\s*:\s*"(\w+)"\s*,\s*"parameters"\s*:\s*(\{.*\})\s*\}',
+    re.S,
+)
+_FAKE_BRACKET_CALL = re.compile(r"\[(\w+)\(\)\]")
+
+
+def _repair_tool_calls(resp):
+    if getattr(resp, "tool_calls", None):
+        return resp
+    content = resp.content
+    if not isinstance(content, str):
+        return resp
+    name, args = None, {}
+    m = _FAKE_JSON_CALL.search(content)
+    if m and m.group(1) in _TOOL_NAMES:
+        name = m.group(1)
+        try:
+            args = json.loads(m.group(2))
+        except json.JSONDecodeError:
+            args = {}
+        content = content[: m.start()] + content[m.end() :]
+    else:
+        m = _FAKE_BRACKET_CALL.search(content)
+        if m and m.group(1) in _TOOL_NAMES:
+            name = m.group(1)
+            content = content[: m.start()] + content[m.end() :]
+    if name is None:
+        return resp
+    return resp.model_copy(
+        update={
+            "tool_calls": [
+                {
+                    "name": name,
+                    "args": args,
+                    "id": f"repaired_{uuid.uuid4().hex[:8]}",
+                    "type": "tool_call",
+                }
+            ],
+            "content": content.strip() or "…",
+        }
+    )
 
 
 def _agent_node(state: AgentState) -> dict:
-    resp = _get_llm().bind_tools(TOOLS).invoke(
+    llm = _get_llm()
+    if llm is None:
+        raise RuntimeError(
+            "Ollama is unreachable — the facilitator agent cannot run."
+        )
+    resp = llm.bind_tools(TOOLS).invoke(
         [SystemMessage(SYSTEM_PROMPT)] + state["messages"]
     )
-    update = {"messages": [resp]}
+    resp = _repair_tool_calls(resp)
+    update: dict = {"messages": [resp]}
     if not getattr(resp, "tool_calls", None):
         content = resp.content
         update["discussion"] = (
@@ -94,7 +153,7 @@ _builder.add_edge("tools", "agent")
 graph = _builder.compile()
 
 
-def agent_step(state: AgentState) -> AgentState:
+def agent_step(state: AgentState) -> dict:
     """Run one agent turn for a session event. Raises if the LLM is
     unreachable — the application cannot run without it."""
     if _get_llm() is None:

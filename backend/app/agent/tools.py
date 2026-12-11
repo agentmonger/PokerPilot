@@ -84,9 +84,30 @@ def reveal(
     state: Annotated[dict, InjectedState],
     tool_call_id: Annotated[str, InjectedToolCallId],
 ) -> Command:
-    """Reveal the votes to the team. Call when you judge voting is complete
-    — normally once everyone has voted. You may then analyze the spread in
-    the same turn (get_votes -> start_discussion or propose)."""
+    """Reveal the votes to the team. Call once EVERY team member has voted —
+    the call is rejected while anyone is still pending. You may then
+    analyze the spread in the same turn (get_votes -> start_discussion or
+    propose)."""
+    participants = state.get("participants") or []
+    votes = state.get("votes") or {}
+    pending = [
+        p.name
+        for p in participants
+        if not p.is_scrum_master and p.name not in votes
+    ]
+    if pending:
+        return Command(
+            update=_msg(
+                f"Cannot reveal — still waiting on: "
+                f"{', '.join(pending)}. Wait for their votes.",
+                tool_call_id,
+            )
+        )
+    if not votes:
+        return Command(
+            update=_msg("Cannot reveal — no votes have been cast yet.",
+                        tool_call_id)
+        )
     return Command(
         update={
             "reveal_votes": True,

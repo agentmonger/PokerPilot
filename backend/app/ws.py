@@ -10,6 +10,7 @@ from fastapi import WebSocket
 from langchain_core.messages import HumanMessage
 
 from app.agent import agent_step
+from app.agent.graph import AgentState
 from app.jira import JiraClient
 from app.models import (
     ClientMessage,
@@ -32,7 +33,7 @@ class Room:
         self._connections: dict[WebSocket, str] = {}  # ws -> participant name
         self._lock = asyncio.Lock()
         # agent-side state: conversation memory + session context for tools
-        self._agent: dict = {
+        self._agent: AgentState = {
             "ticket": ticket,
             "store": store,
             "messages": [],
@@ -65,18 +66,16 @@ class Room:
         )
         if not result.get("discussion"):
             # the model ended its turn without speaking — nudge it once
-            result = await asyncio.to_thread(
-                agent_step,
-                {
-                    **self._agent,
-                    "messages": [
-                        *self._agent["messages"],
-                        HumanMessage(
-                            "You stayed silent — address the team now."
-                        ),
-                    ],
-                },
-            )
+            retry: AgentState = {
+                **self._agent,
+                "messages": [
+                    *self._agent["messages"],
+                    HumanMessage(
+                        "You stayed silent — address the team now."
+                    ),
+                ],
+            }
+            result = await asyncio.to_thread(agent_step, retry)
             self._agent["messages"] = result.get(
                 "messages", self._agent["messages"]
             )

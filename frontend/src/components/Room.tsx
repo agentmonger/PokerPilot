@@ -94,9 +94,15 @@ export default function Room({
       {/* left column: ticket + voting */}
       <div className="space-y-6 lg:col-span-2">
         <div className="flex items-center justify-between">
-          <h2 className="font-mono text-lg text-indigo-400">
-            {state?.ticket_key}
-          </h2>
+          <div className="flex items-center gap-3">
+            <h2 className="font-mono text-lg text-indigo-400">
+              {state?.ticket_key}
+            </h2>
+            <span className="rounded-full bg-indigo-950/80 px-3 py-0.5 text-xs text-indigo-300">
+              You're {myName}
+              {isSM ? ' (Scrum Master)' : ' (voter)'}
+            </span>
+          </div>
           <button
             onClick={onLeave}
             className="text-sm text-slate-400 hover:text-slate-200"
@@ -242,6 +248,7 @@ export default function Room({
               >
                 {p.name}
                 {p.is_scrum_master && ' (SM)'}
+                {p.name === myName && ' ← you'}
                 {state.phase === 'voting' &&
                   !p.is_scrum_master &&
                   (p.name in state.votes ? ' ✓' : ' …')}
@@ -257,14 +264,35 @@ export default function Room({
           Scrum Master Agent
         </p>
         <div ref={logRef} className="flex-1 space-y-3 overflow-y-auto p-3">
-          {state?.agent_log.map((m, i) => (
-            <div
-              key={i}
-              className="whitespace-pre-wrap rounded-lg bg-slate-800/70 p-2 text-sm text-slate-200"
-            >
-              {m}
-            </div>
-          ))}
+          {state?.agent_log.map((m, i) => {
+            // "**name asked:** text\n\nagent reply" -> speaker + agent bubbles
+            const q = m.match(
+              /^\*\*(.+?) asked:\*\* ([\s\S]*?)\n\n([\s\S]*)$/
+            )
+            if (q) {
+              return (
+                <div key={i} className="space-y-1.5">
+                  <div className="rounded-lg border border-indigo-900/60 bg-indigo-950/50 p-2 text-sm">
+                    <span className="mr-1.5 font-semibold text-indigo-300">
+                      {q[1] === myName ? 'You' : q[1]}:
+                    </span>
+                    <span className="text-slate-200">{q[2]}</span>
+                  </div>
+                  <div className="whitespace-pre-wrap rounded-lg bg-slate-800/70 p-2 text-sm text-slate-200">
+                    {q[3]}
+                  </div>
+                </div>
+              )
+            }
+            return (
+              <div
+                key={i}
+                className="whitespace-pre-wrap rounded-lg bg-slate-800/70 p-2 text-sm text-slate-200"
+              >
+                {m}
+              </div>
+            )
+          })}
         </div>
         <div className="flex gap-2 border-t border-slate-800 p-3">
           <input
@@ -276,7 +304,7 @@ export default function Room({
                 setChat('')
               }
             }}
-            placeholder="Ask the agent about this ticket…"
+            placeholder={`Chat as ${myName || '…'} — number = vote while voting`}
             className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm outline-none focus:border-indigo-500"
           />
           <button
