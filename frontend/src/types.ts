@@ -38,7 +38,7 @@ export interface SessionState {
 }
 
 export interface ServerMessage {
-  event: 'state' | 'agent' | 'error' | 'committed'
+  event: 'state' | 'agent' | 'error' | 'committed' | 'whisper'
   state?: SessionState
   message?: string
 }

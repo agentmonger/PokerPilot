@@ -17,6 +17,7 @@ export default function Room({
   const [isSM, setIsSM] = useState(false)
   const [chat, setChat] = useState('')
   const [error, setError] = useState<string | null>(null)
+  const [whispers, setWhispers] = useState<string[]>([])
   const wsRef = useRef<WebSocket | null>(null)
   const logRef = useRef<HTMLDivElement>(null)
 
@@ -30,6 +31,9 @@ export default function Room({
       if (msg.event === 'error') {
         setError(msg.message ?? 'Something went wrong')
         setTimeout(() => setError(null), 4000)
+      }
+      if (msg.event === 'whisper' && msg.message) {
+        setWhispers((w) => [...w, msg.message!])
       }
       if (msg.state) {
         setState(msg.state)
@@ -293,6 +297,17 @@ export default function Room({
               </div>
             )
           })}
+          {whispers.map((w, i) => (
+            <div
+              key={`w${i}`}
+              className="whitespace-pre-wrap rounded-lg border border-dashed border-violet-700/60 bg-violet-950/40 p-2 text-sm text-violet-200"
+            >
+              <span className="mb-1 block text-xs text-violet-400">
+                private — only you see this
+              </span>
+              {w}
+            </div>
+          ))}
         </div>
         <div className="flex gap-2 border-t border-slate-800 p-3">
           <input

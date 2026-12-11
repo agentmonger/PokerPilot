@@ -137,6 +137,36 @@ def add_note(
 
 
 @tool
+def whisper(
+    name: str,
+    message: str,
+    state: Annotated[dict, InjectedState],
+    tool_call_id: Annotated[str, InjectedToolCallId],
+) -> Command:
+    """Send `message` privately to ONE participant — the rest of the room
+    does not see it. Use for off-topic replies, personal corrections, or
+    anything that doesn't concern the whole team. `name` must be a
+    participant currently in the room."""
+    names = [p.name for p in (state.get("participants") or [])]
+    if name not in names:
+        return Command(
+            update=_msg(
+                f"Rejected: no participant named '{name}'. "
+                f"In the room: {', '.join(names) or 'nobody'}.",
+                tool_call_id,
+            )
+        )
+    whispers = list(state.get("whispers") or [])
+    whispers.append({"to": name, "text": message})
+    return Command(
+        update={
+            "whispers": whispers,
+            **_msg(f"Private message queued for {name}.", tool_call_id),
+        }
+    )
+
+
+@tool
 def start_discussion(
     state: Annotated[dict, InjectedState],
     tool_call_id: Annotated[str, InjectedToolCallId],
@@ -223,6 +253,7 @@ TOOLS = [
     get_ticket,
     get_participants,
     get_votes,
+    whisper,
     get_discussion,
     reveal,
     add_note,

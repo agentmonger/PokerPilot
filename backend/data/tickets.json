@@ -43,13 +43,15 @@
       "status": "Refinement",
       "assignee": null,
       "reporter": "qa.analyst",
-      "story_points": null,
+      "story_points": 8.0,
       "labels": [
         "frontend",
         "bug"
       ],
       "sprint": null,
-      "comments": []
+      "comments": [
+        "The team discussed and agreed on 8 story points after a vote spread. The reasoning behind this estimate is based on the complexity of the task and the need for thorough testing."
+      ]
     },
     {
       "key": "SCRUM-4",

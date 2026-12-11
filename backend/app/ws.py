@@ -52,6 +52,7 @@ class Room:
         self._agent["reveal_votes"] = False
         self._agent["committed_points"] = None
         self._agent["proposed_points"] = None
+        self._agent["whispers"] = []
         self._agent["messages"] = [
             *self._agent.get("messages", []),
             # phase context keeps the agent grounded — without it the
@@ -85,6 +86,9 @@ class Room:
         self.state.discussion_notes = result.get(
             "discussion_notes", self.state.discussion_notes
         )
+        # private messages the agent chose to send via whisper
+        for w in result.get("whispers") or []:
+            await self._whisper(w["to"], w["text"])
         return result
 
     # ---------- broadcast helpers ----------
@@ -109,6 +113,20 @@ class Room:
         await self._broadcast(
             ServerMessage(event="agent", message=text, state=self.state)
         )
+
+    async def _whisper(self, name: str, text: str) -> None:
+        """Send an agent message to ONE participant's socket — never lands
+        in agent_log, so the rest of the room never sees it."""
+        for ws, n in self._connections.items():
+            if n == name:
+                try:
+                    await ws.send_text(
+                        ServerMessage(
+                            event="whisper", message=text
+                        ).model_dump_json()
+                    )
+                except Exception:
+                    pass
 
     # ---------- connection lifecycle ----------
 
