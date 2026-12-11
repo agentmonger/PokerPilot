@@ -39,42 +39,88 @@ export default function Room({
   const [viewing, setViewing] = useState<string | null>(null)
   const lastQueryRef = useRef('')
   const wsRef = useRef<WebSocket | null>(null)
+  // identity captured at join — replayed on reconnect so a dropped
+  // socket rejoins the session instead of landing back on Join
+  const joinRef = useRef<{ name: string; isSM: boolean } | null>(null)
   const logRef = useRef<HTMLDivElement>(null)
 
-  // WebSocket lifecycle
+  // WebSocket lifecycle — reconnects with bounded backoff; a dropped
+  // socket (backend restart, flaky network) used to blackhole sends and
+  // leave "Thinking…" spinning forever. Rejoins under the same identity
+  // on reconnect so the session continues transparently.
   useEffect(() => {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws'
-    const ws = new WebSocket(`${proto}://${location.host}/ws/${sessionId}`)
-    wsRef.current = ws
-    ws.onmessage = (e) => {
-      const msg: ServerMessage = JSON.parse(e.data)
-      if (msg.event === 'error') {
-        setError(msg.message ?? 'Something went wrong')
-        setAsking(false)
-        setTimeout(() => setError(null), 4000)
+    let closedByUs = false
+    let retries = 0
+    let retryTimer: number | undefined
+    const connect = () => {
+      const ws = new WebSocket(`${proto}://${location.host}/ws/${sessionId}`)
+      wsRef.current = ws
+      ws.onopen = () => {
+        retries = 0
+        setError(null)
+        const j = joinRef.current
+        if (j) {
+          ws.send(
+            JSON.stringify({
+              action: 'join',
+              name: j.name,
+              is_scrum_master: j.isSM,
+            })
+          )
+        }
       }
-      if (msg.event === 'whisper' && msg.message) {
-        setWhispers((w) => [...w, msg.message!])
+      ws.onmessage = (e) => {
+        const msg: ServerMessage = JSON.parse(e.data)
+        if (msg.event === 'error') {
+          setError(msg.message ?? 'Something went wrong')
+          setAsking(false)
+          setTimeout(() => setError(null), 4000)
+        }
+        if (msg.event === 'whisper' && msg.message) {
+          setWhispers((w) => [...w, msg.message!])
+        }
+        if (msg.state) {
+          setState(msg.state)
+          setAsking(false)
+          // surface the JQL that produced the current list (Ask AI results)
+          if (msg.state.last_query !== lastQueryRef.current) {
+            lastQueryRef.current = msg.state.last_query
+            setQueryInput(msg.state.last_query)
+          }
+        }
       }
-      if (msg.state) {
-        setState(msg.state)
+      // backend closes 4404 for unknown session ids — e.g. a stale invite
+      // link. Anything else is a dropped connection worth retrying.
+      ws.onclose = (e) => {
         setAsking(false)
-        // surface the JQL that produced the current list (Ask AI results)
-        if (msg.state.last_query !== lastQueryRef.current) {
-          lastQueryRef.current = msg.state.last_query
-          setQueryInput(msg.state.last_query)
+        if (closedByUs) return
+        // a STALE socket's close (StrictMode remount, superseded retry)
+        // must not clear a newer live connection's ref — guard by
+        // identity, and skip retrying when a newer socket already won
+        if (wsRef.current === ws) wsRef.current = null
+        else if (wsRef.current) return
+        if (e.code === 4404) {
+          setWsDead(true)
+          setError('Session not found — it may have already ended.')
+          return
+        }
+        if (retries++ < 8) {
+          setError('Connection lost — reconnecting…')
+          retryTimer = window.setTimeout(connect, 1000 * Math.min(retries, 5))
+        } else {
+          setWsDead(true)
+          setError('Connection lost — refresh or ask for a new invite.')
         }
       }
     }
-    // backend closes 4404 for unknown session ids — e.g. a stale invite
-    // link. Show it instead of letting Join vanish into a dead socket.
-    ws.onclose = (e) => {
-      if (e.code === 4404) {
-        setWsDead(true)
-        setError('Session not found — it may have already ended.')
-      }
+    connect()
+    return () => {
+      closedByUs = true
+      window.clearTimeout(retryTimer)
+      wsRef.current?.close()
+      wsRef.current = null
     }
-    return () => ws.close()
   }, [sessionId])
 
   // fetch the active ticket's details whenever the round changes
@@ -106,9 +152,17 @@ export default function Room({
     logRef.current?.scrollTo(0, logRef.current.scrollHeight)
   }, [round?.agent_log.length, state?.agent_log.length])
 
-  const send = (payload: object) =>
-    wsRef.current?.readyState === WebSocket.OPEN &&
-    wsRef.current.send(JSON.stringify(payload))
+  const send = (payload: object) => {
+    const ws = wsRef.current
+    if (ws?.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(payload))
+      return
+    }
+    // dead socket — never leave a spinner running on a send that
+    // went nowhere; the reconnect loop is already working
+    setAsking(false)
+    flashError('Not connected — retry in a moment.')
+  }
 
   const flashError = (m: string) => {
     setError(m)
@@ -174,6 +228,7 @@ export default function Room({
         <button
           disabled={!myName || wsDead}
           onClick={() => {
+            joinRef.current = { name: myName, isSM }
             send({ action: 'join', name: myName, is_scrum_master: isSM })
             setJoined(true)
           }}

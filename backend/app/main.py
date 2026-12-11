@@ -119,6 +119,9 @@ def list_sessions() -> list[dict]:
 async def session_ws(websocket: WebSocket, session_id: str) -> None:
     room = rooms.get(session_id)
     if room is None:
+        # accept BEFORE close — a close on an unaccepted socket is an
+        # HTTP 403 rejection, so the browser would never see code 4404
+        await websocket.accept()
         await websocket.close(code=4404)
         return
 

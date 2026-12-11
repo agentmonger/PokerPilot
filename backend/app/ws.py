@@ -467,11 +467,14 @@ class Meeting:
             from app.jira.nl_query import to_jql
 
             try:
-                statuses = self._store.list_statuses()
+                statuses = await asyncio.to_thread(self._store.list_statuses)
             except Exception:
                 statuses = []
             try:
-                jql = to_jql(text, statuses=statuses)
+                # LLM translate + Jira fetch are blocking — thread them so
+                # the event loop (all sessions, pings, broadcasts) stays
+                # alive while Ollama queues behind an in-flight turn
+                jql = await asyncio.to_thread(to_jql, text, statuses=statuses)
             except RuntimeError as e:
                 await ws.send_text(
                     ServerMessage(
@@ -482,7 +485,7 @@ class Meeting:
         else:
             jql = _to_jql(text)
         try:
-            tickets = self._store.list_tickets(jql)
+            tickets = await asyncio.to_thread(self._store.list_tickets, jql)
         except Exception as e:
             await ws.send_text(
                 ServerMessage(
@@ -537,7 +540,7 @@ class Meeting:
         if rnd is None:
             ticket = next(
                 (t for t in self.state.tickets if t.key == key), None
-            ) or self._store.get_ticket(key)
+            ) or await asyncio.to_thread(self._store.get_ticket, key)
             if ticket is None:
                 await ws.send_text(
                     ServerMessage(
