@@ -24,16 +24,14 @@
       "status": "Refinement",
       "assignee": null,
       "reporter": "tech.lead",
-      "story_points": 8.0,
+      "story_points": null,
       "labels": [
         "api",
         "security",
         "backend"
       ],
       "sprint": null,
-      "comments": [
-        "Planning Poker estimate: 8 story points (votes: Dev1: 8). Approved by Ayana."
-      ]
+      "comments": []
     },
     {
       "key": "SCRUM-3",
@@ -43,15 +41,13 @@
       "status": "Refinement",
       "assignee": null,
       "reporter": "qa.analyst",
-      "story_points": 8.0,
+      "story_points": null,
       "labels": [
         "frontend",
         "bug"
       ],
       "sprint": null,
-      "comments": [
-        "The team discussed and agreed on 8 story points after a vote spread. The reasoning behind this estimate is based on the complexity of the task and the need for thorough testing."
-      ]
+      "comments": []
     },
     {
       "key": "SCRUM-4",
