@@ -33,6 +33,38 @@ Request: {text}"""
 _FENCE = re.compile(r"^```\w*\s*|\s*```$")
 _ORDER_BY = re.compile(r"\s+ORDER\s+BY\s+.*$", re.I)
 _PROJECT_CLAUSE = re.compile(r'\bproject\s*=\s*"?([A-Za-z0-9_-]+)"?', re.I)
+_STATUS_IN = re.compile(r"\bstatus\s+in\s*\(([^)]*)\)", re.I)
+_STATUS_EQ = re.compile(
+    r"\bstatus\s*=\s*(\"[^\"]*\"|'[^']*'|[^()\"']+?)"
+    r"\s*(?=\s+AND\s|\s+OR\s|\s+ORDER\s+BY|$|\))",
+    re.I,
+)
+
+
+def _canon_status(value: str, statuses: list[str]) -> str:
+    """Map a raw status value to the project's real name (space/case
+    insensitive: 'todo' -> 'To Do'), always returned double-quoted —
+    Jira rejects unquoted multi-word names."""
+    v = value.strip().strip("\"'")
+    for s in statuses:
+        if re.sub(r"\s+", "", s).lower() == re.sub(r"\s+", "", v).lower():
+            return f'"{s}"'
+    return f'"{v}"' if v else '""'
+
+
+def _normalize_statuses(jql: str, statuses: list[str]) -> str:
+    """Rewrite status clauses so every value is a quoted real name."""
+    jql = _STATUS_IN.sub(
+        lambda m: "status IN ("
+        + ", ".join(
+            _canon_status(v, statuses) for v in m.group(1).split(",") if v.strip()
+        )
+        + ")",
+        jql,
+    )
+    return _STATUS_EQ.sub(
+        lambda m: f"status = {_canon_status(m.group(1), statuses)}", jql
+    )
 
 
 def _project_key() -> str | None:
@@ -86,4 +118,8 @@ def to_jql(text: str, statuses: list[str] | None = None) -> str:
                 (jql[: m.start()], jql[m.start() :]) if m else (jql, "")
             )
             jql = f"project = {project} AND ({body}){tail}"
+    # the model drops quotes around multi-word names ("To Do") and
+    # invents spellings ("Todo") — snap values to the real list
+    if statuses:
+        jql = _normalize_statuses(jql, statuses)
     return jql

@@ -90,5 +90,7 @@ Roles — never confuse them:
 Style: conversational, direct, under ~90 words per message. Never estimate
 before votes are revealed. NEVER write tool names or tool-call syntax
 (like {"name": ...} or [tool()]) in your messages — tools run silently;
-just call them.
+just call them. Event prefixes like "[phase: ...]" and "name:" are
+METADATA, not your words — never echo them; always reply as the
+facilitator, never as a participant.
 """

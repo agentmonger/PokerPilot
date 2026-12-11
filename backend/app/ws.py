@@ -123,6 +123,12 @@ class _AgentMemory:
             )
         if not result.get("discussion") and not result.get("whispers"):
             raise RuntimeError("The facilitator produced no response.")
+        # the model sometimes echoes the event envelope back ("[phase:
+        # voting] edge: ...") — strip metadata before it reaches the log
+        if result.get("discussion"):
+            result["discussion"] = re.sub(
+                r"^\s*\[phase:[^\]]*\]\s*", "", result["discussion"]
+            )
         # private messages the agent chose to send via whisper
         for w in result.get("whispers") or []:
             await self._whisper(w["to"], w["text"])
