@@ -22,6 +22,12 @@ from app.models import (
     Ticket,
 )
 
+# how many event-turns of conversation history the agent keeps — older
+# turns are dropped so the prompt doesn't grow O(n) over a session;
+# live state is always re-fetched via tools and captured reasoning
+# survives in discussion_notes
+_HISTORY_TURNS = 8
+
 
 class Room:
     """One planning-poker session: state + connected websockets."""
@@ -62,6 +68,7 @@ class Room:
                 f"[phase: {self.state.phase.value}] {text}"
             ),
         ]
+        self._compact_history()
         result = await asyncio.to_thread(agent_step, self._agent)
         self._agent["messages"] = result.get(
             "messages", self._agent["messages"]
@@ -94,6 +101,20 @@ class Room:
         if result.get("whispers"):
             self._scrub_whispers()
         return result
+
+    def _compact_history(self) -> None:
+        """Drop all but the last _HISTORY_TURNS event-turns. Cuts only at
+        HumanMessage boundaries — each event starts a turn, so tool-call
+        chains (AI tool_calls -> ToolMessage results) are never split."""
+        msgs = self._agent.get("messages") or []
+        human_idx = [
+            i for i, m in enumerate(msgs) if m.type == "human"
+        ]
+        if len(human_idx) <= _HISTORY_TURNS:
+            return
+        cut = human_idx[-_HISTORY_TURNS]
+        self._agent["messages"] = msgs[cut:]
+        self._scrub_idx = max(0, self._scrub_idx - cut)
 
     def _scrub_whispers(self) -> None:
         """Redact whisper contents from the agent's message history —
