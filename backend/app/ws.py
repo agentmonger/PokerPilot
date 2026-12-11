@@ -215,11 +215,22 @@ class Room:
             )
             return
         name = self._connections.get(ws, "")
-        if not name or msg.value not in FIBONACCI_DECK:
+        if not name:
+            await ws.send_text(
+                ServerMessage(
+                    event="error", message="Join first, then vote."
+                ).model_dump_json()
+            )
+            return
+        if msg.value not in FIBONACCI_DECK:
             await ws.send_text(
                 ServerMessage(
                     event="error",
-                    message="Join first, then vote a Fibonacci value.",
+                    message=(
+                        "Invalid value — pick a Fibonacci card: "
+                        + ", ".join(str(v) for v in FIBONACCI_DECK)
+                        + "."
+                    ),
                 ).model_dump_json()
             )
             return
@@ -239,15 +250,16 @@ class Room:
             p.name for p in self.state.participants if not p.is_scrum_master
         ]
         pending = [n for n in voters if n not in self.state.votes]
-        waiting = (
-            f"Waiting on: {', '.join(pending)}."
-            if pending
-            else "All votes are in."
-        )
-        # the agent tracks progress and decides when to reveal
+        if pending:
+            # generic ack — the agent only wakes once voting is complete
+            await self.push_agent(
+                f"{name} voted. Waiting on: {', '.join(pending)}."
+            )
+            return
+        # all votes in -> the agent reveals and analyzes
         result = await self._agent_turn(
-            f"{name} voted. {len(self.state.votes)} of {len(voters)} "
-            f"votes cast. {waiting}"
+            "All votes are in. Call reveal, then decide whether the "
+            "spread needs discussion or you can propose an estimate."
         )
         if result.get("reveal_votes"):
             self.state.phase = SessionPhase.REVEALED
@@ -348,8 +360,11 @@ class Room:
             )
             return
         # the agent decides via add_note whether this is substantive
-        # reasoning worth capturing for its proposal
-        result = await self._agent_turn(f"{name} says in chat: {question}")
+        # reasoning worth capturing for its proposal; the explicit tag
+        # stops the model from mistaking chat numbers for votes
+        result = await self._agent_turn(
+            f"[chat — opinion, not a vote] {name}: {question}"
+        )
         reply = result["discussion"]
         await self.push_agent(f"**{name} asked:** {question}\n\n{reply}")
 
