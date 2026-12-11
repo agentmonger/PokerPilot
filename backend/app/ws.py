@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import uuid
 from typing import Optional
 
@@ -22,11 +23,25 @@ from app.models import (
     Ticket,
 )
 
-# how many event-turns of conversation history the agent keeps — older
-# turns are dropped so the prompt doesn't grow O(n) over a session;
-# live state is always re-fetched via tools and captured reasoning
-# survives in discussion_notes
-_HISTORY_TURNS = 8
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, default))
+    except (TypeError, ValueError):
+        return default
+
+
+# tuning knobs read lazily — main.py loads .env AFTER importing this
+# module, so import-time getenv would see defaults only. Lazy reads also
+# mean edits take effect without a restart.
+def _history_turns() -> int:
+    """Event-turns of conversation the agent keeps — older turns drop so
+    the prompt doesn't grow O(n) over a session."""
+    return int(_env_float("AGENT_HISTORY_TURNS", 8))
+
+
+def _chat_debounce() -> float:
+    """Seconds of chat quiet before queued messages flush as ONE turn."""
+    return _env_float("CHAT_DEBOUNCE_SEC", 2.0)
 
 
 class Room:
@@ -39,6 +54,8 @@ class Room:
         self._connections: dict[WebSocket, str] = {}  # ws -> participant name
         self._lock = asyncio.Lock()
         self._scrub_idx = 0  # messages before this index are whisper-clean
+        self._chat_pending: list[tuple[str, str]] = []
+        self._chat_gen = 0  # debounce generation — superseded flushes exit
         # agent-side state: conversation memory + session context for tools
         self._agent: AgentState = {
             "ticket": ticket,
@@ -103,16 +120,17 @@ class Room:
         return result
 
     def _compact_history(self) -> None:
-        """Drop all but the last _HISTORY_TURNS event-turns. Cuts only at
+        """Drop all but the last N event-turns (AGENT_HISTORY_TURNS). Cuts only at
         HumanMessage boundaries — each event starts a turn, so tool-call
         chains (AI tool_calls -> ToolMessage results) are never split."""
         msgs = self._agent.get("messages") or []
         human_idx = [
             i for i, m in enumerate(msgs) if m.type == "human"
         ]
-        if len(human_idx) <= _HISTORY_TURNS:
+        keep = _history_turns()
+        if len(human_idx) <= keep:
             return
-        cut = human_idx[-_HISTORY_TURNS]
+        cut = human_idx[-keep]
         self._agent["messages"] = msgs[cut:]
         self._scrub_idx = max(0, self._scrub_idx - cut)
 
@@ -437,19 +455,45 @@ class Room:
             return
         # the agent decides via add_note whether this is substantive
         # reasoning worth capturing for its proposal; the explicit tag
-        # stops the model from mistaking chat numbers for votes
-        result = await self._agent_turn(
-            f"[chat — opinion, not a vote] {name}: {question}"
-        )
-        reply = result.get("discussion")
-        if reply:
-            await self.push_agent(
-                f"**{name} asked:** {question}\n\n{reply}"
+        # stops the model from mistaking chat numbers for votes.
+        # Batched via debounce — rapid chat flushes as ONE agent turn.
+        self._chat_pending.append((name, question))
+        self._chat_gen += 1
+        asyncio.create_task(self._flush_chat(self._chat_gen))
+
+    async def _flush_chat(self, gen: int) -> None:
+        """Debounce window: wait, then batch every queued chat into a
+        single agent turn. A newer message bumps _chat_gen — superseded
+        flushes exit here, and the lock serializes with normal events."""
+        await asyncio.sleep(_chat_debounce())
+        async with self._lock:
+            if gen != self._chat_gen or not self._chat_pending:
+                return
+            batch, self._chat_pending = self._chat_pending, []
+            event = "\n".join(
+                f"[chat — opinion, not a vote] {n}: {q}"
+                for n, q in batch
             )
-        else:
-            # the agent answered privately via whisper — log the question
-            # publicly but keep the reply to the asker's screen only
-            await self.push_agent(f"**{name} asked:** {question}")
+            questions = "\n".join(
+                f"**{n} asked:** {q}" for n, q in batch
+            )
+            try:
+                result = await self._agent_turn(event)
+            except Exception:
+                import traceback
+                traceback.print_exc()
+                await self._broadcast(
+                    ServerMessage(
+                        event="error",
+                        message="The facilitator hit an error — "
+                        "check the backend log.",
+                    )
+                )
+                return
+            reply = result.get("discussion")
+            await self.push_agent(
+                f"{questions}\n\n{reply}" if reply else questions
+            )
 
     # ---------- commit broadcast ----------
 
