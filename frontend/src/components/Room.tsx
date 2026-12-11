@@ -254,18 +254,30 @@ export default function Room({
               {isSM ? ' (Scrum Master)' : ' (voter)'}
             </span>
           </div>
-          <div className="flex items-center gap-4">
-            <button
-              onClick={copyInvite}
-              title="Copy a link that drops teammates straight into this session"
-              className={`text-sm ${
-                copied
-                  ? 'text-emerald-400'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              {copied ? 'Invite link copied' : 'Copy invite link'}
-            </button>
+          <div className="flex items-center gap-3">
+            {/* invite link — visible, copyable; teammates need this to join */}
+            <div className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 py-1 pl-3 pr-1">
+              <span className="text-xs font-medium text-slate-400">
+                Invite:
+              </span>
+              <input
+                readOnly
+                value={window.location.href}
+                onFocus={(e) => e.target.select()}
+                className="w-56 bg-transparent font-mono text-xs text-indigo-300 outline-none"
+              />
+              <button
+                onClick={copyInvite}
+                title="Copy a link that drops teammates straight into this session"
+                className={`rounded-md px-2.5 py-1 text-xs font-medium text-white ${
+                  copied
+                    ? 'bg-emerald-600'
+                    : 'bg-indigo-600 hover:bg-indigo-500'
+                }`}
+              >
+                {copied ? 'Copied!' : 'Copy'}
+              </button>
+            </div>
             <button
               onClick={onLeave}
               className="text-sm text-slate-400 hover:text-slate-200"
@@ -332,9 +344,11 @@ export default function Room({
         <div>
           {!state?.tickets.length && (
             <p className="text-sm text-slate-500">
-              {isSM
-                ? 'Search your Jira backlog above — results are shared with the whole session.'
-                : 'Waiting for the Scrum Master to search tickets…'}
+              {state?.last_query
+                ? `No tickets matched "${state.last_query}" — try rephrasing or a preset.`
+                : isSM
+                  ? 'Search your Jira backlog above — results are shared with the whole session.'
+                  : 'Waiting for the Scrum Master to search tickets…'}
             </p>
           )}
           <ul className="space-y-2">
