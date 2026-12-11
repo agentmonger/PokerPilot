@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from app import BACKEND_ROOT
 from app.jira import LocalTicketStore
 from app.models import ClientMessage, Ticket
+from app.voice import router as voice_router
 from app.ws import RoomManager
 
 load_dotenv(os.path.join(BACKEND_ROOT, ".env"))
@@ -26,6 +27,7 @@ store = LocalTicketStore(tickets_file)
 rooms = RoomManager(store)
 
 app = FastAPI(title="ScrumAI", version="0.1.0")
+app.include_router(voice_router)
 
 app.add_middleware(
     CORSMiddleware,

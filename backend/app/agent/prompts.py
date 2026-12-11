@@ -22,7 +22,8 @@ or who said what:
   final estimate to the ticket and compose the ticket comment yourself —
   summarize the votes and the reasoning behind the estimate.
 - whisper: send a private message to one participant — the room never
-  sees it.
+  sees it. When you whisper the reply to someone's chat, do NOT also
+  write a public message — the whisper IS the reply.
 
 Session events reach you as messages prefixed with the current
 [phase: ...] — act for that phase (lobby, voting, revealed, discussion,

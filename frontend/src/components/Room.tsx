@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import type { ServerMessage, SessionState, Ticket } from '../types'
 import { FIBONACCI_DECK } from '../types'
 import { getTicket } from '../api'
+import { useAgentVoice } from '../hooks/useAgentVoice'
+import VoiceBar from './VoiceBar'
 
 export default function Room({
   sessionId,
@@ -18,6 +20,7 @@ export default function Room({
   const [chat, setChat] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [whispers, setWhispers] = useState<string[]>([])
+  const [tts, setTts] = useState(false)
   const wsRef = useRef<WebSocket | null>(null)
   const logRef = useRef<HTMLDivElement>(null)
 
@@ -43,6 +46,9 @@ export default function Room({
     return () => ws.close()
   }, [sessionId])
 
+  // voice output lives in hooks/useAgentVoice + ../voice — delete to remove
+  useAgentVoice(tts, state?.agent_log, whispers)
+
   // auto-scroll agent log
   useEffect(() => {
     logRef.current?.scrollTo(0, logRef.current.scrollHeight)
@@ -51,6 +57,11 @@ export default function Room({
   const send = (payload: object) =>
     wsRef.current?.readyState === WebSocket.OPEN &&
     wsRef.current.send(JSON.stringify(payload))
+
+  const flashError = (m: string) => {
+    setError(m)
+    setTimeout(() => setError(null), 4000)
+  }
 
   const myName = name.trim()
   const iVoted = myName in (state?.votes ?? {})
@@ -264,15 +275,47 @@ export default function Room({
 
       {/* right column: agent log + chat */}
       <div className="flex flex-col rounded-xl border border-slate-800 bg-slate-900 lg:h-[calc(100vh-6rem)]">
-        <p className="border-b border-slate-800 p-3 text-sm font-semibold text-slate-300">
-          Scrum Master Agent
-        </p>
+        <div className="flex items-center justify-between border-b border-slate-800 p-3">
+          <p className="text-sm font-semibold text-slate-300">
+            Scrum Master Agent
+          </p>
+          <button
+            onClick={() => {
+              if (tts) speechSynthesis.cancel()
+              setTts(!tts)
+            }}
+            className={`rounded px-2 py-0.5 text-xs ${
+              tts
+                ? 'bg-indigo-600 text-white'
+                : 'bg-slate-800 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            voice {tts ? 'on' : 'off'}
+          </button>
+        </div>
         <div ref={logRef} className="flex-1 space-y-3 overflow-y-auto p-3">
           {state?.agent_log.map((m, i) => {
             // "**name asked:** text\n\nagent reply" -> speaker + agent bubbles
             const q = m.match(
               /^\*\*(.+?) asked:\*\* ([\s\S]*?)\n\n([\s\S]*)$/
             )
+            const qOnly = m.match(/^\*\*(.+?) asked:\*\* ([\s\S]*)$/)
+            if (!q && qOnly) {
+              return (
+                <div
+                  key={i}
+                  className="rounded-lg border border-indigo-900/60 bg-indigo-950/50 p-2 text-sm"
+                >
+                  <span className="mr-1.5 font-semibold text-indigo-300">
+                    {qOnly[1] === myName ? 'You' : qOnly[1]}:
+                  </span>
+                  <span className="text-slate-200">{qOnly[2]}</span>
+                  <span className="mt-1 block text-xs text-slate-500">
+                    answered privately
+                  </span>
+                </div>
+              )
+            }
             if (q) {
               return (
                 <div key={i} className="space-y-1.5">
@@ -321,6 +364,10 @@ export default function Room({
             }}
             placeholder={`Chat as ${myName || '…'} — number = vote while voting`}
             className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+          />
+          <VoiceBar
+            onText={(t) => send({ action: 'chat', text: t })}
+            onError={flashError}
           />
           <button
             onClick={() => {

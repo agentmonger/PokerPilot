@@ -65,7 +65,8 @@ class Room:
         self._agent["messages"] = result.get(
             "messages", self._agent["messages"]
         )
-        if not result.get("discussion"):
+        spoke = result.get("discussion") or result.get("whispers")
+        if not spoke:
             # the model ended its turn without speaking — nudge it once
             retry: AgentState = {
                 **self._agent,
@@ -80,7 +81,7 @@ class Room:
             self._agent["messages"] = result.get(
                 "messages", self._agent["messages"]
             )
-        if not result.get("discussion"):
+        if not result.get("discussion") and not result.get("whispers"):
             raise RuntimeError("The facilitator produced no response.")
         # add_note may have appended — the agent owns what gets captured
         self.state.discussion_notes = result.get(
@@ -383,8 +384,15 @@ class Room:
         result = await self._agent_turn(
             f"[chat — opinion, not a vote] {name}: {question}"
         )
-        reply = result["discussion"]
-        await self.push_agent(f"**{name} asked:** {question}\n\n{reply}")
+        reply = result.get("discussion")
+        if reply:
+            await self.push_agent(
+                f"**{name} asked:** {question}\n\n{reply}"
+            )
+        else:
+            # the agent answered privately via whisper — log the question
+            # publicly but keep the reply to the asker's screen only
+            await self.push_agent(f"**{name} asked:** {question}")
 
     # ---------- commit broadcast ----------
 

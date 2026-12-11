@@ -1,0 +1,80 @@
+"""Voice input: faster-whisper transcriber + /api/transcribe router.
+
+Self-contained — removing the feature is: delete this file, drop
+`include_router(voice.router)` and `faster-whisper` from requirements.
+"""
+from __future__ import annotations
+
+import os
+import tempfile
+
+import numpy as np
+from fastapi import APIRouter, File, HTTPException, UploadFile
+
+router = APIRouter()
+
+_model = None
+
+
+def _decode_pcm16k(path: str) -> np.ndarray:
+    """Decode any audio container to mono float32 @16kHz via PyAV.
+
+    Bypasses faster-whisper's decode_audio, whose av.open kwargs are
+    incompatible with newer PyAV versions.
+    """
+    import av
+
+    resampler = av.AudioResampler(format="flt", layout="mono", rate=16000)
+    chunks = []
+    with av.open(path, mode="r") as container:
+        for frame in container.decode(audio=0):
+            chunks.extend(f.to_ndarray().ravel() for f in resampler.resample(frame))
+        chunks.extend(f.to_ndarray().ravel() for f in resampler.resample(None))
+    if not chunks:
+        return np.zeros(0, dtype=np.float32)
+    return np.concatenate(chunks).astype(np.float32)
+
+
+def _get_model():
+    global _model
+    if _model is None:
+        from faster_whisper import WhisperModel
+
+        name = os.getenv("WHISPER_MODEL", "base")
+        # default CPU — ctranslate2 CUDA init can crash hard (no catchable
+        # exception) on machines without a matching CUDA runtime; opt in
+        # with WHISPER_DEVICE=cuda
+        device = os.getenv("WHISPER_DEVICE", "cpu")
+        _model = WhisperModel(
+            name,
+            device=device,
+            compute_type="float16" if device == "cuda" else "int8",
+        )
+    return _model
+
+
+def transcribe(path: str) -> str:
+    # no vad_filter — its onnxruntime dependency segfaults on this machine
+    segments, _ = _get_model().transcribe(
+        _decode_pcm16k(path), beam_size=1
+    )
+    return " ".join(s.text.strip() for s in segments).strip()
+
+
+@router.post("/api/transcribe")
+async def transcribe_audio(audio: UploadFile = File(...)) -> dict:
+    suffix = os.path.splitext(audio.filename or "")[1] or ".webm"
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            suffix=suffix, delete=False
+        ) as tmp:
+            tmp.write(await audio.read())
+            tmp_path = tmp.name
+        text = transcribe(tmp_path)
+    finally:
+        if tmp_path:
+            os.unlink(tmp_path)
+    if not text:
+        raise HTTPException(422, "No speech detected")
+    return {"text": text}
