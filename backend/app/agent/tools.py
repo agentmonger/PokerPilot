@@ -206,9 +206,9 @@ def start_discussion(
 def propose(
     points: int,
     rationale: str,
-    comment: str,
     state: Annotated[dict, InjectedState],
     tool_call_id: Annotated[str, InjectedToolCallId],
+    comment: str = "",
 ) -> Command:
     """Propose a story-point estimate. `points` MUST be a Fibonacci value
     (1, 2, 3, 5, 8, 13, 21); `rationale` is your short reasoning for the
@@ -275,6 +275,19 @@ def commit_estimate(
     )
 
 
+_FIELD_ALIASES = {
+    "summary": "summary",
+    "title": "summary",
+    "name": "summary",
+    "description": "description",
+    "desc": "description",
+    "labels": "labels",
+    "label": "labels",
+    "tag": "labels",
+    "tags": "labels",
+}
+
+
 @tool
 def suggest_ticket_change(
     field: str,
@@ -287,13 +300,17 @@ def suggest_ticket_change(
     review — this tool writes NOTHING to Jira. The SM sees the proposal
     and approves or rejects it. Call this when the discussion reveals
     the ticket itself is wrong (description incomplete, summary off,
-    missing label). `field`: summary | description | labels. `value`:
-    the proposed new content (labels as comma-separated text)."""
-    field = (field or "").strip().lower()
-    if field not in ("summary", "description", "labels"):
+    missing label). `field`: summary | description | labels — aliases
+    work too (title→summary, tag→labels). `value`: the proposed new
+    content (labels as comma-separated text)."""
+    # humans and small models say "title"/"tag" — normalize so a
+    # legitimate request isn't bounced just for vocabulary
+    raw_field = (field or "").strip().lower()
+    norm = _FIELD_ALIASES.get(raw_field)
+    if norm is None:
         return Command(
             update=_msg(
-                f"Rejected: '{field}' is not editable — only "
+                f"Rejected: '{raw_field}' is not editable — only "
                 "summary, description and labels. Propose it in "
                 "the commit comment instead.",
                 tool_call_id,
@@ -311,7 +328,7 @@ def suggest_ticket_change(
     change = TicketChange(
         id=uuid.uuid4().hex[:8],
         ticket_key=ticket.key,
-        field=field,
+        field=norm,
         value=value,
         reason=reason or "",
     )
@@ -321,7 +338,7 @@ def suggest_ticket_change(
         update={
             "suggested_changes": changes,
             **_msg(
-                f"Proposed {field} update on {ticket.key} queued for "
+                f"Proposed {norm} update on {ticket.key} queued for "
                 "the Scrum Master — announce it briefly.",
                 tool_call_id,
             ),

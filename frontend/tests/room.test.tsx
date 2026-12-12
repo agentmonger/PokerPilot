@@ -319,6 +319,103 @@ describe('voter flow', () => {
     expect(ws.last()).toEqual({ action: 'approve' })
   })
 
+  it('review modal: edited comment and field values ride the sends', async () => {
+    const ws = await joinAndEnter('boss')
+    pushState(
+      ws,
+      state({
+        tickets: [ticket('SCRUM-1')],
+        rounds: {
+          'SCRUM-1': round({
+            phase: 'proposed',
+            proposed_points: 5,
+            proposed_comment: 'Votes 3/5/8 — settled on 5.',
+          }),
+        },
+        active_ticket: 'SCRUM-1',
+        proposed_changes: [
+          {
+            id: 'abc123',
+            ticket_key: 'SCRUM-1',
+            field: 'description',
+            value: 'draft description',
+            reason: 'dev flagged it empty',
+          },
+        ],
+      })
+    )
+    // open the review modal via the green preview box
+    fireEvent.click(screen.getByText(/Posts to Jira: 5 SP/))
+    // edit a proposed field value, then Apply it
+    const fieldArea = screen.getByDisplayValue('draft description')
+    fireEvent.change(fieldArea, {
+      target: { value: 'SM corrected description' },
+    })
+    // the modal's Apply renders after the amber panel's — take the last
+    const applies = screen.getAllByRole('button', { name: 'Apply' })
+    fireEvent.click(applies[applies.length - 1])
+    expect(ws.last()).toEqual({
+      action: 'approve_change',
+      key: 'abc123',
+      text: 'SM corrected description',
+    })
+    // edit the comment draft, then approve — the edit posts verbatim
+    const commentArea = screen.getByDisplayValue(/Votes 3\/5\/8/)
+    fireEvent.change(commentArea, {
+      target: { value: 'SM final comment' },
+    })
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Approve 5 SP' })
+    )
+    expect(ws.last()).toEqual({
+      action: 'approve',
+      text: 'SM final comment',
+    })
+  })
+
+  it('a stale comment draft does NOT ride a different proposal', async () => {
+    const ws = await joinAndEnter('boss')
+    pushState(
+      ws,
+      state({
+        tickets: [ticket('SCRUM-1')],
+        rounds: {
+          'SCRUM-1': round({
+            phase: 'proposed',
+            proposed_points: 5,
+            proposed_comment: 'first draft',
+          }),
+        },
+        active_ticket: 'SCRUM-1',
+      })
+    )
+    // SM edits the comment for THIS proposal, then closes the modal
+    fireEvent.click(screen.getByText(/Posts to Jira: 5 SP/))
+    fireEvent.change(screen.getByDisplayValue('first draft'), {
+      target: { value: 'edited round-A comment' },
+    })
+    const closes = screen.getAllByRole('button', { name: '✕' })
+    fireEvent.click(closes[closes.length - 1])
+    // the agent re-proposes with a different comment — the stale draft
+    // belongs to the old proposal and must be dropped
+    pushState(
+      ws,
+      state({
+        tickets: [ticket('SCRUM-1')],
+        rounds: {
+          'SCRUM-1': round({
+            phase: 'proposed',
+            proposed_points: 5,
+            proposed_comment: 'revised draft',
+          }),
+        },
+        active_ticket: 'SCRUM-1',
+      })
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Approve 5 SP' }))
+    expect(ws.last()).toEqual({ action: 'approve' })
+  })
+
   it('Take the role sends claim_sm when the roster is leaderless', async () => {
     const ws = await joinAndEnter('dev')
     pushState(

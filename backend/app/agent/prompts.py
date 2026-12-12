@@ -31,11 +31,15 @@ or who said what:
   stay under __COMMENT_LIMIT__ characters: the vote spread and the
   deciding factors, nothing else (the full log lives in the session,
   not the ticket).
-- suggest_ticket_change: when the team says the ticket itself is wrong —
-  description incomplete, summary off, label missing — propose the edit.
-  It queues for the Scrum Master; you write NOTHING to Jira yourself.
-  Only fields summary/description/labels are editable — for anything
-  else (status, assignee, project) put it in the commit comment.
+- suggest_ticket_change: when ANYONE asks to change something ON the
+  ticket — "change the title to X", "the description should say Y",
+  "add label Z", "fix the summary" — call it IMMEDIATELY in that same
+  turn, even mid-vote. Map their words: title/name → summary;
+  tag → labels. It queues for the Scrum Master; you write NOTHING to
+  Jira yourself. Only summary/description/labels are editable — for
+  anything else (status, assignee, project) put it in the commit
+  comment. NEVER write "will be updated" or promise an edit in your
+  reply or comment unless you already queued it with this tool.
 - whisper: send a private message to one participant — the room never
   sees it. When you whisper the reply to someone's chat, do NOT also
   write a public message — the whisper IS the reply. NEVER repeat,

@@ -50,6 +50,14 @@ export default function Room({
   // two-tap confirm for removing a ticket whose round is still open —
   // a stray click shouldn't kill a live estimation
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null)
+  // commit-review modal — the SM reads/edits everything before it posts.
+  // commentDraftKey ties the edited comment to the proposal it was
+  // written for — without it a stale draft from round A would post
+  // verbatim onto round B's ticket
+  const [reviewOpen, setReviewOpen] = useState(false)
+  const [commentDraft, setCommentDraft] = useState('')
+  const [commentDraftKey, setCommentDraftKey] = useState('')
+  const [changeDrafts, setChangeDrafts] = useState<Record<string, string>>({})
   const wsRef = useRef<WebSocket | null>(null)
   // identity captured at join — replayed on reconnect so a dropped
   // socket rejoins the session instead of landing back on Join.
@@ -200,6 +208,15 @@ export default function Room({
   const peeked = peek
     ? state?.tickets.find((t) => t.key === peek)
     : undefined
+  // the SM-edited comment is only sent when it still belongs to THIS
+  // proposal — a stale draft from an earlier round must never post
+  const commentForSend =
+    round &&
+    commentDraft.trim() &&
+    commentDraftKey ===
+      `${round.ticket_key}:${round.proposed_comment ?? ''}`
+      ? commentDraft.trim()
+      : undefined
 
   // voice output lives in hooks/useAgentVoice + ../voice — delete to remove
   useAgentVoice(tts, round?.agent_log ?? state?.agent_log, whispers)
@@ -461,9 +478,26 @@ export default function Room({
             to Jira until the SM approves each item */}
         {isSM && !!(state?.proposed_changes ?? []).length && (
           <div className="rounded-lg border border-amber-800 bg-amber-950/50 px-4 py-3 text-sm">
-            <p className="mb-2 font-medium text-amber-200">
-              Proposed ticket changes
-            </p>
+            <div className="mb-2 flex items-center justify-between">
+              <p className="font-medium text-amber-200">
+                Proposed ticket changes
+              </p>
+              <button
+                onClick={() => {
+                  setCommentDraft(round?.proposed_comment ?? '')
+                  setCommentDraftKey(
+                    round
+                      ? `${round.ticket_key}:${round.proposed_comment ?? ''}`
+                      : ''
+                  )
+                  setChangeDrafts({})
+                  setReviewOpen(true)
+                }}
+                className="rounded-md border border-amber-700 px-2 py-0.5 text-xs text-amber-300 hover:bg-amber-900/50"
+              >
+                Review &amp; edit
+              </button>
+            </div>
             <ul className="space-y-2">
               {(state?.proposed_changes ?? []).map((c) => (
                 <li key={c.id} className="rounded-lg bg-slate-900/60 p-2">
@@ -872,11 +906,20 @@ export default function Room({
                 )}
                 {round.phase === 'proposed' && (
                   <>
-                    {/* commit preview — everything the agent will post to
-                        Jira on approve: points + its drafted comment.
-                        Pending field changes are in the amber box above
-                        and post separately on their own Apply */}
-                    <div className="w-full rounded-lg border border-emerald-900/60 bg-emerald-950/30 px-3 py-2 text-xs text-slate-300">
+                    {/* commit preview — click to review/edit everything
+                        that will post: points, the drafted comment, and
+                        any queued field changes */}
+                    <button
+                      onClick={() => {
+                        setCommentDraft(round.proposed_comment ?? '')
+                        setCommentDraftKey(
+                          `${round.ticket_key}:${round.proposed_comment ?? ''}`
+                        )
+                        setChangeDrafts({})
+                        setReviewOpen(true)
+                      }}
+                      className="w-full rounded-lg border border-emerald-900/60 bg-emerald-950/30 px-3 py-2 text-left text-xs text-slate-300 hover:border-emerald-700"
+                    >
                       <span className="font-medium text-emerald-300">
                         Posts to Jira: {round.proposed_points} SP
                       </span>
@@ -888,9 +931,14 @@ export default function Room({
                           </span>
                         </>
                       )}
-                    </div>
+                      <span className="mt-1 block text-emerald-400/80">
+                        click to review &amp; edit before posting →
+                      </span>
+                    </button>
                     <button
-                      onClick={() => send({ action: 'approve' })}
+                      onClick={() =>
+                        send({ action: 'approve', text: commentForSend })
+                      }
                       className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold hover:bg-emerald-500"
                     >
                       Approve {round.proposed_points} SP
@@ -902,7 +950,11 @@ export default function Room({
                       <button
                         key={v}
                         onClick={() =>
-                          send({ action: 'adjust', value: v })
+                          send({
+                            action: 'adjust',
+                            value: v,
+                            text: commentForSend,
+                          })
                         }
                         className="rounded border border-slate-700 px-2 py-1 text-sm hover:border-indigo-500"
                       >
@@ -1288,6 +1340,120 @@ export default function Room({
                   ))}
                 </ul>
               </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* commit review — everything about to land in Jira, editable:
+          the SM signs off on the real text, not on what the agent meant
+          to write */}
+      {reviewOpen && (
+        <div
+          className="fixed inset-0 z-20 flex items-center justify-center bg-black/60 p-6"
+          onClick={() => setReviewOpen(false)}
+        >
+          <div
+            className="max-h-[80vh] w-full max-w-lg space-y-4 overflow-y-auto rounded-xl border border-emerald-800 bg-slate-900 p-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <p className="text-sm font-medium text-emerald-300">
+                Review before posting to Jira
+              </p>
+              <button
+                onClick={() => setReviewOpen(false)}
+                className="text-slate-400 hover:text-slate-200"
+              >
+                ✕
+              </button>
+            </div>
+            {round && (
+              <>
+                <div className="text-xs text-slate-400">
+                  <span className="font-mono text-indigo-400">
+                    {round.ticket_key}
+                  </span>
+                  {' · '}
+                  {round.proposed_points} story points
+                </div>
+                <div>
+                  <p className="mb-1 text-xs font-medium text-slate-400">
+                    Comment
+                  </p>
+                  <textarea
+                    value={commentDraft}
+                    onChange={(e) => setCommentDraft(e.target.value)}
+                    rows={3}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-800 p-2 text-xs text-slate-200 focus:border-emerald-600 focus:outline-none"
+                  />
+                </div>
+              </>
+            )}
+            {(state?.proposed_changes ?? []).length > 0 && (
+              <div className="space-y-2">
+                <p className="text-xs font-medium text-amber-300">
+                  Field changes — edit, then apply or reject each
+                </p>
+                {(state?.proposed_changes ?? []).map((c) => (
+                  <div
+                    key={c.id}
+                    className="rounded-lg bg-slate-800/70 p-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-xs text-indigo-400">
+                        {c.ticket_key} · {c.field}
+                      </span>
+                      <span className="flex shrink-0 gap-2">
+                        <button
+                          onClick={() =>
+                            send({
+                              action: 'approve_change',
+                              key: c.id,
+                              text:
+                                (changeDrafts[c.id] ?? c.value).trim() ||
+                                undefined,
+                            })
+                          }
+                          className="rounded-md bg-emerald-600 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-500"
+                        >
+                          Apply
+                        </button>
+                        <button
+                          onClick={() =>
+                            send({ action: 'reject_change', key: c.id })
+                          }
+                          className="rounded-md bg-slate-700 px-3 py-1 text-xs font-semibold hover:bg-slate-600"
+                        >
+                          Reject
+                        </button>
+                      </span>
+                    </div>
+                    {c.reason && (
+                      <p className="mt-1 text-xs text-slate-500">
+                        {c.reason}
+                      </p>
+                    )}
+                    <textarea
+                      value={changeDrafts[c.id] ?? c.value}
+                      onChange={(e) =>
+                        setChangeDrafts({
+                          ...changeDrafts,
+                          [c.id]: e.target.value,
+                        })
+                      }
+                      rows={2}
+                      className="mt-1 w-full rounded-md border border-slate-700 bg-slate-900 p-1.5 text-xs text-slate-200 focus:border-amber-600 focus:outline-none"
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+            {round && (
+              <p className="text-xs text-slate-500">
+                Close this and use Approve {round.proposed_points} SP
+                below — your edited comment posts with it.
+              </p>
             )}
           </div>
         </div>

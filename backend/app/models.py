@@ -130,7 +130,9 @@ class ClientMessage(BaseModel):
     uid: Optional[str] = None             # join: per-tab identity token
     is_scrum_master: bool = False
     value: Optional[int] = None          # vote value or adjusted estimate
-    text: Optional[str] = None           # chat text or search query
+    text: Optional[str] = None           # chat/search text; review edits
+                                         # (approve_change value, commit
+                                         # comment on approve/adjust)
     ask: bool = False                  # search: translate via LLM first
     pm: bool = False                   # chat: private 1:1 with the facilitator
     key: Optional[str] = None            # pick: ticket to open a round on

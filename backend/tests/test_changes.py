@@ -1,6 +1,6 @@
 """Proposed ticket changes: the agent queues field edits, the SM
 approves each one — nothing reaches Jira without an Apply click."""
-from app.models import TicketChange
+from app.models import SessionPhase, TicketChange
 from conftest import (
     admit_all, join_as, msg, participant, run, setup_round,
 )
@@ -142,6 +142,71 @@ def test_approve_syncs_in_memory_ticket(meeting):
             t for t in meeting.state.tickets if t.key == "SCRUM-1"
         )
         assert in_bucket.description == "New description text"
+
+    run(t())
+
+
+def test_field_alias_maps_title_to_summary():
+    """Users (and the model) say "title" — the tool must normalize it
+    to Jira's 'summary' instead of bouncing a legitimate request."""
+    from app.agent.tools import suggest_ticket_change
+    from app.models import Ticket
+
+    cmd = suggest_ticket_change.func(
+        field="title",
+        value="Create report page",
+        reason="dev asked",
+        state={"ticket": Ticket(key="SCRUM-1", summary="x")},
+        tool_call_id="t1",
+    )
+    queued = cmd.update["suggested_changes"]
+    assert queued[0]["field"] == "summary"
+
+
+def test_approve_change_writes_sm_edited_value(meeting):
+    """The SM can rewrite the proposed value in the review modal —
+    the edited text is what reaches Jira, not the agent's draft."""
+    async def t():
+        boss = await _sm(meeting)
+        rnd = await setup_round(meeting, boss)
+        meeting._ingest_changes(
+            {"suggested_changes": [_change(id="abc123").model_dump()]}
+        )
+        await meeting.handle(
+            boss,
+            msg(
+                "approve_change",
+                key="abc123",
+                text="SM corrected the description",
+            ),
+        )
+        assert meeting._store.field_updates == [
+            ("SCRUM-1", "description", "SM corrected the description")
+        ]
+        assert rnd.ticket.description == "SM corrected the description"
+
+    run(t())
+
+
+def test_approve_passes_sm_finalized_comment_to_agent(meeting):
+    """An SM-edited comment rides the approve action into the agent's
+    turn text so commit_estimate posts exactly what was reviewed."""
+    async def t():
+        boss = await _sm(meeting)
+        rnd = await setup_round(meeting, boss)
+        rnd.state.phase = SessionPhase.PROPOSED
+        rnd.state.proposed_points = 5
+        await meeting.handle(
+            boss, msg("approve", text="Votes settled at 5 — SM signed")
+        )
+        texts = [
+            m.content for m in rnd._mem._agent["messages"]
+            if hasattr(m, "content")
+        ]
+        assert any(
+            "finalized the ticket comment" in t_ and "SM signed" in t_
+            for t_ in texts
+        )
 
     run(t())
 

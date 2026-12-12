@@ -659,8 +659,11 @@ class Meeting:
         self.state.proposed_changes = [
             c for c in self.state.proposed_changes if c.id != ch.id
         ]
+        # msg.text = the SM's edited value from the review modal —
+        # the reviewed text is what gets written, not the agent's draft
+        value = (msg.text or "").strip() or ch.value
         ok = await asyncio.to_thread(
-            self._store.update_field, ch.ticket_key, ch.field, ch.value
+            self._store.update_field, ch.ticket_key, ch.field, value
         )
         if ok:
             # keep in-memory tickets in sync — otherwise the agent reads
@@ -680,13 +683,13 @@ class Meeting:
                             t.labels
                             + [
                                 s.strip()
-                                for s in ch.value.split(",")
+                                for s in value.split(",")
                                 if s.strip()
                             ]
                         )
                     )
                 else:
-                    setattr(t, ch.field, ch.value)
+                    setattr(t, ch.field, value)
             await self._line(
                 f"{name} applied the {ch.field} update on {ch.ticket_key}."
             )
@@ -1156,10 +1159,19 @@ class Meeting:
                 ).model_dump_json()
             )
             return
+        # msg.text = the SM's finalized comment from the review modal —
+        # told verbatim so commit_estimate posts exactly what was signed
+        edited_comment = (msg.text or "").strip()
+        comment_note = (
+            f' The Scrum Master finalized the ticket comment — post it '
+            f'verbatim via commit_estimate: "{edited_comment}"'
+            if edited_comment
+            else ""
+        )
         result = await rnd._agent_turn(
             f"Scrum Master {name} approved your estimate of "
             f"{rnd.state.proposed_points} story points. Commit it to "
-            f"the ticket with commit_estimate."
+            f"the ticket with commit_estimate.{comment_note}"
         )
         committed = rnd._apply_result(result)
         if committed:
@@ -1196,9 +1208,17 @@ class Meeting:
                 ).model_dump_json()
             )
             return
+        edited_comment = (msg.text or "").strip()
+        comment_note = (
+            f' The Scrum Master finalized the ticket comment — post it '
+            f'verbatim via commit_estimate: "{edited_comment}"'
+            if edited_comment
+            else ""
+        )
         result = await rnd._agent_turn(
             f"Scrum Master {name} adjusted the estimate to {msg.value} "
-            f"story points. Commit it to the ticket with commit_estimate."
+            f"story points. Commit it to the ticket with "
+            f"commit_estimate.{comment_note}"
         )
         committed = rnd._apply_result(result)
         if committed:
