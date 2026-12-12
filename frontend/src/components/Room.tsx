@@ -45,6 +45,9 @@ export default function Room({
   // a ticket being browsed (read-only peek) — any participant can
   // pre-read upcoming tickets without disturbing the active round
   const [peek, setPeek] = useState<string | null>(null)
+  // two-tap confirm for removing a ticket whose round is still open —
+  // a stray click shouldn't kill a live estimation
+  const [confirmRemove, setConfirmRemove] = useState<string | null>(null)
   const lastQueryRef = useRef('')
   const wsRef = useRef<WebSocket | null>(null)
   // identity captured at join — replayed on reconnect so a dropped
@@ -191,9 +194,11 @@ export default function Room({
     getTicket(activeKey).then(setTicket).catch(() => {})
   }, [activeKey, state?.tickets])
 
+  // explicit "View log" wins over the active round — otherwise the
+  // click looks dead whenever another round is open
   const round: RoundState | null =
-    (activeKey && state?.rounds[activeKey]) ||
     (viewing && state?.rounds[viewing]) ||
+    (activeKey && state?.rounds[activeKey]) ||
     null
   const roundIsActive = !!activeKey && activeKey === round?.ticket_key
   const peeked = peek
@@ -349,6 +354,9 @@ export default function Room({
     <div className="mx-auto grid max-w-6xl grid-cols-1 gap-6 px-6 py-8 lg:grid-cols-3">
       {/* left column: search, tickets, active round, participants, summary */}
       <div className="space-y-6 lg:col-span-2">
+        {/* sticky toolbar — session header, stats, banners and the SM's
+            search stay pinned while the bucket scrolls beneath them */}
+        <div className="sticky top-0 z-10 space-y-4 bg-slate-950/95 pb-4 backdrop-blur-sm">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">
             <h2 className="font-mono text-lg text-indigo-400">
@@ -543,6 +551,7 @@ export default function Room({
             />
           </div>
         )}
+        </div>
 
         {/* ticket list — shared across the session; SM clicks to open a round */}
         <div>
@@ -640,6 +649,7 @@ export default function Room({
                           <button
                             onClick={(e) => {
                               e.stopPropagation()
+                              setViewing(null)
                               send({ action: 'pick', key: t.key })
                             }}
                             className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold hover:bg-indigo-500"
@@ -653,6 +663,7 @@ export default function Room({
                         <button
                           onClick={(e) => {
                             e.stopPropagation()
+                            setViewing(null)
                             send({ action: 'pick', key: t.key })
                           }}
                           disabled={isActive}
@@ -662,20 +673,46 @@ export default function Room({
                         </button>
                       )
                     )}
-                    {/* SM can prune the bucket — not while a round on it
-                        is open */}
-                    {isSM && !isActive && !(r && !r.closed) && (
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          send({ action: 'remove', key: t.key })
-                        }}
-                        title="Remove from bucket"
-                        className="text-slate-500 hover:text-rose-300"
-                      >
-                        ✕
-                      </button>
-                    )}
+                    {/* SM prunes the bucket — removing a ticket with an
+                        open round closes it (unestimated) first, and
+                        asks for a second tap before it does */}
+                    {isSM &&
+                      (r && !r.closed ? (
+                        confirmRemove === t.key ? (
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              setConfirmRemove(null)
+                              send({ action: 'remove', key: t.key })
+                            }}
+                            className="rounded bg-rose-900 px-2 py-1 text-xs font-semibold text-rose-200"
+                          >
+                            close & remove?
+                          </button>
+                        ) : (
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              setConfirmRemove(t.key)
+                            }}
+                            title="Remove from bucket — closes its open round first"
+                            className="text-slate-500 hover:text-rose-300"
+                          >
+                            ✕
+                          </button>
+                        )
+                      ) : (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            send({ action: 'remove', key: t.key })
+                          }}
+                          title="Remove from bucket"
+                          className="text-slate-500 hover:text-rose-300"
+                        >
+                          ✕
+                        </button>
+                      ))}
                   </div>
                 </li>
               )
@@ -686,6 +723,17 @@ export default function Room({
         {/* the round in play — ticket, votes, controls */}
         {round && (
           <div className="space-y-4">
+            {viewing && viewing !== activeKey && (
+              <p className="flex items-center justify-between rounded-lg border border-indigo-900/60 bg-indigo-950/50 px-4 py-2 text-sm text-indigo-300">
+                Viewing {viewing} — a different round is active.
+                <button
+                  onClick={() => setViewing(null)}
+                  className="text-xs font-semibold text-indigo-200 hover:text-white"
+                >
+                  Back to active round →
+                </button>
+              </p>
+            )}
             {round.closed && (
               <p className="rounded-lg border border-slate-700 bg-slate-900/60 px-4 py-2 text-sm text-slate-400">
                 This round is closed

@@ -681,20 +681,24 @@ class Meeting:
             return
         key = (msg.key or "").strip()
         rnd = self._rounds.get(key)
-        if key == self.state.active_ticket or (
-            rnd is not None and not rnd.state.closed
-        ):
-            await ws.send_text(
-                ServerMessage(
-                    event="error",
-                    message=f"{key} has an open round — close it first.",
-                ).model_dump_json()
-            )
-            return
+        closed_open = rnd is not None and not rnd.state.closed
+        if closed_open:
+            # removing a ticket mid-estimation = close the round first —
+            # the record stays in the summary, so dropping it is one
+            # action but never silent
+            rnd.state.closed = True
+            if key == self.state.active_ticket:
+                self.state.active_ticket = None
         self.state.tickets = [
             t for t in self.state.tickets if t.key != key
         ]
-        await self.push_state()
+        if closed_open:
+            await self._line(
+                f"{name} removed {key} from the bucket "
+                "(its round is now closed)."
+            )
+        else:
+            await self.push_state()
 
     async def _clear_tickets(
         self, ws: WebSocket, msg: ClientMessage
