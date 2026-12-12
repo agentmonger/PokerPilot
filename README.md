@@ -1,20 +1,74 @@
 # PokerPilot
 
-AI Scrum Master agent — v1: real-time **Planning Poker** where a local Llama model
-facilitates the session, proposes a consensus estimate, and (on Scrum Master
-approval) writes story points back to the ticket store.
+**An AI Scrum Master that runs your planning poker — powered by a local
+Llama model, with no sprint data ever leaving your machine.**
 
-## Stack
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
+[![CI](https://github.com/habeshaschool/PokerPilot/actions/workflows/ci.yml/badge.svg)](https://github.com/habeshaschool/PokerPilot/actions/workflows/ci.yml)
 
-- **Agent**: LangGraph + LangChain-Ollama (Llama 3.1 8B)
-- **Backend**: FastAPI + WebSockets
-- **Frontend**: React + Vite + Tailwind CSS
-- **Ticket store**: real Jira Cloud REST (`JiraRestClient`) behind a
-  `JiraClient` protocol — estimates are written back to Jira issues
+The LLM doesn't just tally votes — it *facilitates*: presents tickets,
+moderates the discussion, answers questions, captures requested ticket
+edits for review, weighs the vote spread, and proposes a consensus
+estimate. A human Scrum Master keeps final say; approved estimates and
+field edits are written back to Jira.
+
+<!-- DEMO GIF — record the 90-second flow with docs/demo-script.md -->
+
+## Why
+
+- **Local-first privacy** — Ollama + Llama 3.1 run on your hardware; your
+  backlog and discussion never go to a third-party AI API
+- **A facilitator, not a scorecard** — a ReAct agent with tools drives
+  the session instead of a fixed script
+- **Refine while you estimate** — discussion happens *before* cards are
+  revealed (no anchoring), and ticket edits requested in chat get
+  captured, reviewed in one batch, and written back to Jira
+- **One command to try it** — `docker compose up` starts demo mode with
+  a canned backlog; no Jira credentials needed
+
+## Features
+
+- Real-time multiplayer sessions over WebSocket — invite link, SM-gated
+  joins, role delegation, kick
+- Discussion-first rounds: cards stay hidden during refining, then a
+  Fibonacci vote
+- Field-edit extraction: "change the title to…" in chat → batched review
+  modal → one submit writes everything to Jira
+- Natural-language backlog search ("ask AI") or raw JQL — both work
+- Private 1:1 channel with the facilitator (`/pm …` or the private tick)
+- Voice input via faster-whisper (optional)
+- `DEMO_MODE` canned store + full docker-compose stack for zero-setup
+  trials and safe demo recordings
+
+## Architecture
+
+```mermaid
+flowchart LR
+    UI["React + Vite + Tailwind<br/>(browser)"]
+    API["FastAPI<br/>REST + WebSocket"]
+    AGENT["ReAct agent loop<br/>LangGraph + tools.py"]
+    LLM["Ollama<br/>Llama 3.1"]
+    STORE{"JiraClient<br/>protocol"}
+    JIRA[("Jira Cloud")]
+    DEMO[("DemoStore<br/>canned DEMO-* tickets")]
+    WHISPER["faster-whisper<br/>(voice input)"]
+
+    UI <-->|"JSON over REST + ws"| API
+    API --> AGENT
+    AGENT <-->|"tool calls"| LLM
+    API --> STORE
+    STORE --> JIRA
+    STORE -.->|"DEMO_MODE=1"| DEMO
+    UI -->|"audio clip"| API --> WHISPER
+```
+
+Python owns transport, validation, and the phase machine — the model
+only *proposes*; deterministic code decides what actually happens.
 
 ## Prerequisites
 
-1. **Ollama** — install, then pull the model:
+1. **Ollama** — install, then pull the model (the Docker stack does this
+   for you):
    ```powershell
    winget install Ollama.Ollama
    ollama pull llama3.1:8b
@@ -27,7 +81,7 @@ approval) writes story points back to the ticket store.
    > `%LOCALAPPDATA%\Programs\Ollama\lib\ollama\cuda_v13\` into
    > `%LOCALAPPDATA%\Programs\Ollama\lib\ollama\` and restart Ollama.
 
-2. **Python 3.11+** and **Node 18+**
+2. **Python 3.11+** and **Node 18+** (local dev only — Docker needs neither)
 
 ## Run
 
@@ -53,7 +107,7 @@ CPU works but the default 8B model is slow — a GPU helps a lot
 
 ### Local dev (3 terminals)
 
-Prereqs: Python 3.11+, Node 18+, Ollama running, Jira credentials (or
+Needs the prerequisites above, plus Jira credentials (or
 `DEMO_MODE=1` in `backend/.env`).
 
 ```powershell
@@ -95,8 +149,9 @@ post to Jira, never one popup per request.
 All knobs live in `.env` files — no code edits needed:
 
 - **`backend/.env`** — `SERVER_PORT`, `CORS_ORIGINS`, `OLLAMA_BASE_URL`,
-  `OLLAMA_MODEL`, `JIRA_DOMAIN`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_JQL`
-  (see `backend/.env.example` — Jira is required, it is the ticket store)
+  `OLLAMA_MODEL`, `DEMO_MODE`, `JIRA_DOMAIN`, `JIRA_EMAIL`,
+  `JIRA_API_TOKEN`, `JIRA_JQL`
+  (see `backend/.env.example` — Jira is required unless `DEMO_MODE=1`)
 - **`frontend/.env`** — `VITE_PORT`, `VITE_BACKEND_URL`
   (see `frontend/.env.example`)
 
@@ -120,6 +175,15 @@ All knobs live in `.env` files — no code edits needed:
 6. SM approves (or adjusts) → `story_points` + a comment are written to
    the Jira issue via `JiraRestClient`; SM closes the round and picks
    the next ticket
+
+## Roadmap
+
+- **v0.1** — local-first planning poker with an LLM facilitator (this)
+- **Next** — more ticket stores (Azure DevOps, Linear), estimation
+  presets, retrospective summaries
+- **Later** — hosted version, Atlassian Marketplace app
+
+Want a feature? Open a [Discussion](https://github.com/habeshaschool/PokerPilot/discussions).
 
 ## Licensing
 
