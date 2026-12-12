@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { looksLikeJQL } from './jql'
+import { looksLikeJQL } from '../src/lib/jql'
 
 // Enter routing: English -> Ask AI (translate), JQL -> raw search.
 // The detector must catch real JQL but never swallow plain English.
