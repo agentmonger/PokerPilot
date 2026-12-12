@@ -7,6 +7,7 @@ Fibonacci estimates are accepted).
 """
 from __future__ import annotations
 
+import os
 import statistics
 from typing import Annotated
 
@@ -227,8 +228,7 @@ def commit_estimate(
 ) -> Command:
     """Write the final estimate to the ticket: sets story_points and adds
     `comment` as the ticket comment. Call this ONLY after the Scrum Master
-    approves or adjusts your proposal. Write the comment yourself —
-    summarize the votes and the reasoning that led to the estimate."""
+    approves or adjusts your proposal."""
     if points not in FIBONACCI_DECK:
         return Command(
             update=_msg(
@@ -241,6 +241,8 @@ def commit_estimate(
     ticket = state["ticket"]
     store = state["store"]
     store.set_story_points(ticket.key, points)
+    # the comment is the model's own summary — posted as written; the
+    # length guidance lives in the tool description, not enforcement
     store.add_comment(ticket.key, comment)
     return Command(
         update={
@@ -252,6 +254,16 @@ def commit_estimate(
             ),
         }
     )
+
+
+# the comment budget lives in the tool's own description — that's the
+# text the model reads when deciding what to write. Configurable via
+# JIRA_COMMENT_LIMIT; instruction only, the comment posts as written.
+_COMMENT_LIMIT = int(os.getenv("JIRA_COMMENT_LIMIT", "280"))
+commit_estimate.description += (
+    f" Write the comment yourself — keep it under {_COMMENT_LIMIT} "
+    "characters: the vote spread and the deciding factors, nothing else."
+)
 
 
 TOOLS = [
