@@ -72,3 +72,8 @@ restart Ollama → `100% GPU`.
 - Env tuning knobs (lazy-read): AGENT_HISTORY_TURNS (default 8), CHAT_DEBOUNCE_SEC (default 2.0), WHISPER_MODEL, WHISPER_DEVICE.
 - Windows: multiple uvicorn processes CAN bind the same port (SO_REUSEADDR) — check `netstat -ano | grep :8001` for orphans if behavior seems stale.
 - Planning doc for AI-driven features: `docs/PLAN-ai-facilitator.md`.
+
+## Git discipline
+
+Do NOT commit unless the user explicitly says to. Implement + verify
+(tests, tsc), report, and stop — the user reviews before every commit.
