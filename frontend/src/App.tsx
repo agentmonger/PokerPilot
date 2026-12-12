@@ -18,7 +18,12 @@ export default function App() {
   const create = () => {
     setCreating(true)
     createSession()
-      .then(joinSession)
+      .then((id) => {
+        // whoever creates the session is its Scrum Master — the room
+        // joins them with the role flag; link-joiners never get one
+        sessionStorage.setItem(`scrumai.creator.${id}`, '1')
+        joinSession(id)
+      })
       .catch((e) => setError(String(e)))
       .finally(() => setCreating(false))
   }

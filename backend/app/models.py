@@ -79,13 +79,18 @@ class SessionState(BaseModel):
     active_ticket: Optional[str] = None     # ticket with an open round
     rounds: dict[str, RoundState] = Field(default_factory=dict)
     agent_log: list[str] = Field(default_factory=list)  # session-level lines
+    # name of a participant the SM offered the role to — they must accept
+    delegate_offer: Optional[str] = None
 
 
 # ---------- WebSocket message envelopes ----------
 
 class ClientMessage(BaseModel):
     """Everything a browser client can send."""
-    action: str  # join | search | pick | close | vote | approve | adjust | propose | chat
+    # join | search | pick | close | remove | clear | vote | approve |
+    # adjust | propose | chat | delegate | accept_delegate |
+    # decline_delegate | claim_sm
+    action: str
     name: Optional[str] = None
     is_scrum_master: bool = False
     value: Optional[int] = None          # vote value or adjusted estimate

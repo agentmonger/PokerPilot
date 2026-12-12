@@ -45,6 +45,8 @@ export interface SessionState {
   active_ticket: string | null
   rounds: Record<string, RoundState>
   agent_log: string[]
+  // participant the SM offered the role to — they must accept/decline
+  delegate_offer: string | null
 }
 
 export interface ServerMessage {

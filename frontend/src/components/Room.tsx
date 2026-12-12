@@ -26,7 +26,6 @@ export default function Room({
   const [ticket, setTicket] = useState<Ticket | null>(null)
   const [joined, setJoined] = useState(false)
   const [name, setName] = useState('')
-  const [isSM, setIsSM] = useState(false)
   const [chat, setChat] = useState('')
   const [pm, setPm] = useState(false) // chat → private 1:1 with the facilitator
   const [error, setError] = useState<string | null>(null)
@@ -66,7 +65,6 @@ export default function Room({
         const j = JSON.parse(saved)
         joinRef.current = j
         setName(j.name)
-        setIsSM(j.isSM)
         setJoined(true)
       } catch {
         sessionStorage.removeItem(`scrumai.join.${sessionId}`)
@@ -215,6 +213,14 @@ export default function Room({
   }
 
   const myName = name.trim()
+  // whoever created the session joins as its Scrum Master — a marker
+  // set by App's create flow; link-joiners have no flag and stay voters
+  const isCreator = !!sessionStorage.getItem(`scrumai.creator.${sessionId}`)
+  // role comes from server state, not the join flag — delegation can
+  // change it mid-session and refresh must reflect the truth
+  const isSM =
+    state?.participants.find((p) => p.name === myName)?.is_scrum_master ??
+    (isCreator && joined)
   const iVoted = myName in (round?.votes ?? {})
   const revealed =
     round?.phase === 'revealed' ||
@@ -244,24 +250,29 @@ export default function Room({
           placeholder="Your name"
           className="mb-3 w-full rounded-lg border border-slate-700 bg-slate-900 px-4 py-2 outline-none focus:border-indigo-500"
         />
-        <label className="mb-4 flex items-center gap-2 text-sm text-slate-300">
-          <input
-            type="checkbox"
-            checked={isSM}
-            onChange={(e) => setIsSM(e.target.checked)}
-            className="accent-indigo-500"
-          />
-          I'm the Scrum Master
-        </label>
+        {isCreator ? (
+          <p className="mb-4 text-sm text-amber-300">
+            You created this session — you'll join as the Scrum Master.
+          </p>
+        ) : (
+          <p className="mb-4 text-sm text-slate-400">
+            You'll join as a voter — the Scrum Master can hand you the
+            role in-session if needed.
+          </p>
+        )}
         <button
           disabled={!myName || wsDead}
           onClick={() => {
-            joinRef.current = { name: myName, isSM }
+            joinRef.current = { name: myName, isSM: isCreator }
             sessionStorage.setItem(
               `scrumai.join.${sessionId}`,
               JSON.stringify(joinRef.current)
             )
-            send({ action: 'join', name: myName, is_scrum_master: isSM })
+            send({
+              action: 'join',
+              name: myName,
+              is_scrum_master: isCreator,
+            })
             setJoined(true)
           }}
           className="w-full rounded-lg bg-indigo-600 py-2 font-semibold hover:bg-indigo-500 disabled:opacity-40"
@@ -338,6 +349,45 @@ export default function Room({
             {error}
           </div>
         )}
+
+        {/* SM role hand-off — the nominee must accept; a delegation
+            offer survives only until answered or replaced */}
+        {state?.delegate_offer === myName && (
+          <div className="flex items-center justify-between rounded-lg border border-amber-700 bg-amber-950/60 px-4 py-2 text-sm text-amber-200">
+            <span>The Scrum Master wants to hand you the role.</span>
+            <div className="flex gap-2">
+              <button
+                onClick={() => send({ action: 'accept_delegate' })}
+                className="rounded-md bg-amber-600 px-3 py-1 text-xs font-semibold text-white hover:bg-amber-500"
+              >
+                Accept
+              </button>
+              <button
+                onClick={() => send({ action: 'decline_delegate' })}
+                className="rounded-md bg-slate-700 px-3 py-1 text-xs font-semibold hover:bg-slate-600"
+              >
+                Decline
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* leaderless session — SM left without delegating; anyone
+            present can take the role */}
+        {joined &&
+          !!state &&
+          !state.participants.some((p) => p.is_scrum_master) &&
+          state.participants.some((p) => p.name === myName) && (
+            <div className="flex items-center justify-between rounded-lg border border-indigo-800 bg-indigo-950/60 px-4 py-2 text-sm text-indigo-200">
+              <span>There's no Scrum Master in this session.</span>
+              <button
+                onClick={() => send({ action: 'claim_sm' })}
+                className="rounded-md bg-indigo-600 px-3 py-1 text-xs font-semibold text-white hover:bg-indigo-500"
+              >
+                Take the role
+              </button>
+            </div>
+          )}
 
         {/* ticket search — SM only; results broadcast to the whole session */}
         {isSM && (
@@ -670,10 +720,22 @@ export default function Room({
                 {p.name}
                 {p.is_scrum_master && ' (SM)'}
                 {p.name === myName && ' ← you'}
+                {state?.delegate_offer === p.name && ' (offer pending)'}
                 {roundIsActive &&
                   round?.phase === 'voting' &&
                   !p.is_scrum_master &&
                   (p.name in round.votes ? ' ✓' : ' …')}
+                {isSM && p.name !== myName && !p.is_scrum_master && (
+                  <button
+                    onClick={() =>
+                      send({ action: 'delegate', name: p.name })
+                    }
+                    title={`Hand ${p.name} the Scrum Master role`}
+                    className="ml-1 rounded px-1 text-xs text-slate-500 hover:text-amber-300"
+                  >
+                    →SM
+                  </button>
+                )}
               </span>
             ))}
           </div>

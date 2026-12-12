@@ -349,6 +349,12 @@ class Meeting:
         name = self._connections.pop(ws, "")
         if not name:
             return
+        if name in self._connections.values():
+            # same identity still live on another socket (a stale socket's
+            # close arriving after a reconnect) — keep them in the roster
+            return
+        if self.state.delegate_offer == name:
+            self.state.delegate_offer = None
         self.state.participants = [
             p for p in self.state.participants if p.name != name
         ]
@@ -403,6 +409,10 @@ class Meeting:
                 "adjust": self._adjust,
                 "propose": self._propose,
                 "chat": self._chat,
+                "delegate": self._delegate,
+                "accept_delegate": self._accept_delegate,
+                "decline_delegate": self._decline_delegate,
+                "claim_sm": self._claim_sm,
             }.get(msg.action)
             if handler is None:
                 await ws.send_text(
@@ -444,10 +454,16 @@ class Meeting:
                 if v is not None:
                     rnd.state.votes.setdefault(name, v)
         if not any(p.name == name for p in self.state.participants):
-            self.state.participants.append(
-                Participant(name=name, is_scrum_master=msg.is_scrum_master)
+            # the SM flag is honored only when the roster has no SM —
+            # joiners can't self-promote while one exists, and a crafted
+            # flag can't steal the role
+            is_sm = msg.is_scrum_master and not any(
+                p.is_scrum_master for p in self.state.participants
             )
-            role = "Scrum Master" if msg.is_scrum_master else "team member"
+            self.state.participants.append(
+                Participant(name=name, is_scrum_master=is_sm)
+            )
+            role = "Scrum Master" if is_sm else "team member"
             rnd = self._round()
             if rnd is not None:
                 # mid-round join — the round's facilitator greets in context
@@ -458,10 +474,8 @@ class Meeting:
             else:
                 await self._line(f"{name} joined as {role}.")
         else:
-            # re-joining under the same name — just update role/socket
-            for p in self.state.participants:
-                if p.name == name:
-                    p.is_scrum_master = msg.is_scrum_master
+            # re-joining under the same name — keep the stored role; it
+            # only changes via delegation, never via a join flag
             await self.push_state()
 
     async def _search(self, ws: WebSocket, msg: ClientMessage) -> None:
@@ -577,6 +591,106 @@ class Meeting:
         # closed rounds keep their entry in rounds{} + session summary
         self.state.tickets = []
         await self.push_state()
+
+    # ---------- Scrum Master role: offer / accept / claim ----------
+
+    def _participant(self, name: str) -> Optional[Participant]:
+        return next(
+            (p for p in self.state.participants if p.name == name), None
+        )
+
+    async def _delegate(self, ws: WebSocket, msg: ClientMessage) -> None:
+        """SM offers the role to another participant — they must accept."""
+        name = self._connections.get(ws, "")
+        if not self._is_sm(name):
+            await ws.send_text(
+                ServerMessage(
+                    event="error",
+                    message="Only the Scrum Master can delegate.",
+                ).model_dump_json()
+            )
+            return
+        target = (msg.name or "").strip()
+        p = self._participant(target)
+        if p is None or target == name:
+            await ws.send_text(
+                ServerMessage(
+                    event="error",
+                    message="Pick a joined participant to delegate to.",
+                ).model_dump_json()
+            )
+            return
+        if p.is_scrum_master:
+            await ws.send_text(
+                ServerMessage(
+                    event="error",
+                    message=f"{target} is already a Scrum Master.",
+                ).model_dump_json()
+            )
+            return
+        # a new offer replaces any pending one
+        self.state.delegate_offer = target
+        await self._line(
+            f"{name} offered the Scrum Master role to {target} — "
+            "waiting for them to accept."
+        )
+
+    async def _accept_delegate(
+        self, ws: WebSocket, msg: ClientMessage
+    ) -> None:
+        name = self._connections.get(ws, "")
+        if self.state.delegate_offer != name:
+            await ws.send_text(
+                ServerMessage(
+                    event="error",
+                    message="No Scrum Master offer is waiting for you.",
+                ).model_dump_json()
+            )
+            return
+        # single-SM invariant: the nominee takes it, everyone else drops
+        for p in self.state.participants:
+            p.is_scrum_master = p.name == name
+        self.state.delegate_offer = None
+        await self._line(f"{name} is now the Scrum Master.")
+
+    async def _decline_delegate(
+        self, ws: WebSocket, msg: ClientMessage
+    ) -> None:
+        name = self._connections.get(ws, "")
+        if self.state.delegate_offer != name:
+            await ws.send_text(
+                ServerMessage(
+                    event="error",
+                    message="No Scrum Master offer is waiting for you.",
+                ).model_dump_json()
+            )
+            return
+        self.state.delegate_offer = None
+        await self._line(f"{name} declined the Scrum Master role.")
+
+    async def _claim_sm(self, ws: WebSocket, msg: ClientMessage) -> None:
+        """Fallback for a leaderless session (SM left without delegating):
+        any joined participant can take the role — only when nobody is SM."""
+        name = self._connections.get(ws, "")
+        if self._participant(name) is None:
+            await ws.send_text(
+                ServerMessage(
+                    event="error", message="Join first, then claim."
+                ).model_dump_json()
+            )
+            return
+        if any(p.is_scrum_master for p in self.state.participants):
+            await ws.send_text(
+                ServerMessage(
+                    event="error",
+                    message="A Scrum Master is already in the session — "
+                    "ask them to delegate.",
+                ).model_dump_json()
+            )
+            return
+        for p in self.state.participants:
+            p.is_scrum_master = p.name == name
+        await self._line(f"{name} took the Scrum Master role.")
 
     async def _pick(self, ws: WebSocket, msg: ClientMessage) -> None:
         name = self._connections.get(ws, "")
