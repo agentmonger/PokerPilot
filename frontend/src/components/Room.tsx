@@ -5,6 +5,13 @@ import { getTicket } from '../api'
 import { useAgentVoice } from '../hooks/useAgentVoice'
 import VoiceBar from './VoiceBar'
 
+// rough JQL detector — Enter routes English to Ask AI, JQL runs raw.
+// deliberately narrow: field names/operators only, so "tickets in
+// progress" still counts as English (worst case a miss -> Ask AI)
+const JQL_HINT =
+  /[=~()]|\b(and|or|not|order\s+by|was|changed|issuetype|status|project|assignee|reporter|sprint|label|priority|story\s+point)\b/i
+const looksLikeJQL = (t: string) => JQL_HINT.test(t)
+
 // preset JQL for the in-session search — '' = the configured default
 const PRESETS: { label: string; jql: string }[] = [
   { label: 'Project backlog', jql: '' },
@@ -48,7 +55,6 @@ export default function Room({
   // two-tap confirm for removing a ticket whose round is still open —
   // a stray click shouldn't kill a live estimation
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null)
-  const lastQueryRef = useRef('')
   const wsRef = useRef<WebSocket | null>(null)
   // identity captured at join — replayed on reconnect so a dropped
   // socket rejoins the session instead of landing back on Join.
@@ -133,11 +139,6 @@ export default function Room({
         if (msg.state) {
           setState(msg.state)
           setAsking(false)
-          // surface the JQL that produced the current list (Ask AI results)
-          if (msg.state.last_query !== lastQueryRef.current) {
-            lastQueryRef.current = msg.state.last_query
-            setQueryInput(msg.state.last_query)
-          }
         }
       }
       // backend closes 4404 for unknown session ids — e.g. a stale invite
@@ -525,10 +526,14 @@ export default function Room({
             <input
               value={queryInput}
               onChange={(e) => setQueryInput(e.target.value)}
-              onKeyDown={(e) =>
-                e.key === 'Enter' && search(queryInput.trim())
-              }
-              placeholder='JQL, keywords, or plain English for Ask AI'
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  const t = queryInput.trim()
+                  // English on Enter means "ask the AI" — JQL runs raw
+                  search(t, !looksLikeJQL(t))
+                }
+              }}
+              placeholder='Plain English or JQL — Enter searches either way'
               className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm outline-none focus:border-indigo-500"
             />
             <button
@@ -550,6 +555,13 @@ export default function Room({
               onError={flashError}
             />
           </div>
+        )}
+        {/* what actually ran — shown as a caption, never written back
+            into the input (that mangled English sent to Ask AI) */}
+        {isSM && !!state?.last_query && (
+          <p className="-mt-2 font-mono text-xs text-slate-500">
+            ran: {state.last_query}
+          </p>
         )}
         </div>
 
@@ -694,6 +706,12 @@ export default function Room({
                             onClick={(e) => {
                               e.stopPropagation()
                               setConfirmRemove(t.key)
+                              // disarm itself — a stale confirm shouldn't
+                              // turn a later single tap into a removal
+                              setTimeout(
+                                () => setConfirmRemove(null),
+                                3000
+                              )
                             }}
                             title="Remove from bucket — closes its open round first"
                             className="text-slate-500 hover:text-rose-300"
@@ -943,8 +961,9 @@ export default function Room({
         )}
       </div>
 
-      {/* right column: agent log + chat */}
-      <div className="flex flex-col rounded-xl border border-slate-800 bg-slate-900 lg:h-[calc(100vh-6rem)]">
+      {/* right column: agent log + chat — sticky so it stays in view
+          while the left column scrolls */}
+      <div className="flex flex-col self-start rounded-xl border border-slate-800 bg-slate-900 lg:sticky lg:top-6 lg:h-[calc(100vh-6rem)]">
         <div className="flex items-center justify-between border-b border-slate-800 p-3">
           <p className="text-sm font-semibold text-slate-300">
             {round

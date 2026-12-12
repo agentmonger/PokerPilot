@@ -495,14 +495,14 @@ class Meeting:
         if uid:
             self._known_uids.add(uid)
         taken = self._participant(name) is not None
-        if taken:
+        renamed_from = name if taken else None
+        if renamed_from is not None:
             # a different person picked an occupied name — number them
             # (dev -> dev2) instead of merging into that identity
-            base = name
             i = 2
-            while self._participant(f"{base}{i}") is not None:
+            while self._participant(f"{renamed_from}{i}") is not None:
                 i += 1
-            name = f"{base}{i}"
+            name = f"{renamed_from}{i}"
         # done AFTER the final name is known, and only at admit time —
         # a queued rename must not cost the member their seat
         prev = self._connections.get(ws, "")
@@ -532,8 +532,8 @@ class Meeting:
         )
         role = "Scrum Master" if is_sm else "team member"
         joined_as = f"{name} joined as {role}"
-        if taken:
-            joined_as += f" ({base} was already taken)"
+        if renamed_from is not None:
+            joined_as += f" ({renamed_from} was already taken)"
         rnd = self._round()
         if rnd is not None:
             # mid-round join — the round's facilitator greets in context
@@ -681,12 +681,13 @@ class Meeting:
             return
         key = (msg.key or "").strip()
         rnd = self._rounds.get(key)
-        closed_open = rnd is not None and not rnd.state.closed
-        if closed_open:
+        closed_open = False
+        if rnd is not None and not rnd.state.closed:
             # removing a ticket mid-estimation = close the round first —
             # the record stays in the summary, so dropping it is one
             # action but never silent
             rnd.state.closed = True
+            closed_open = True
             if key == self.state.active_ticket:
                 self.state.active_ticket = None
         self.state.tickets = [
