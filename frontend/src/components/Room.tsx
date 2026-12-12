@@ -25,7 +25,12 @@ export default function Room({
   const [state, setState] = useState<SessionState | null>(null)
   const [ticket, setTicket] = useState<Ticket | null>(null)
   const [joined, setJoined] = useState(false)
+  // join requested but the SM hasn't approved yet
+  const [awaiting, setAwaiting] = useState(false)
   const [name, setName] = useState('')
+  const [deadMsg, setDeadMsg] = useState(
+    'This session is closed — ask your Scrum Master for a fresh invite link.'
+  )
   const [chat, setChat] = useState('')
   const [pm, setPm] = useState(false) // chat → private 1:1 with the facilitator
   const [error, setError] = useState<string | null>(null)
@@ -43,8 +48,14 @@ export default function Room({
   const lastQueryRef = useRef('')
   const wsRef = useRef<WebSocket | null>(null)
   // identity captured at join — replayed on reconnect so a dropped
-  // socket rejoins the session instead of landing back on Join
-  const joinRef = useRef<{ name: string; isSM: boolean } | null>(null)
+  // socket rejoins the session instead of landing back on Join.
+  // uid is a per-tab token: the server uses it to tell a real
+  // reconnect from a stranger typing an already-taken name
+  const joinRef = useRef<{
+    name: string
+    isSM: boolean
+    uid: string
+  } | null>(null)
   const logRef = useRef<HTMLDivElement>(null)
 
   // WebSocket lifecycle — reconnects with bounded backoff; a dropped
@@ -63,6 +74,7 @@ export default function Room({
     if (saved) {
       try {
         const j = JSON.parse(saved)
+        j.uid ||= crypto.randomUUID() // heal identities saved pre-uid
         joinRef.current = j
         setName(j.name)
         setJoined(true)
@@ -83,15 +95,33 @@ export default function Room({
               action: 'join',
               name: j.name,
               is_scrum_master: j.isSM,
+              uid: j.uid,
             })
           )
         }
       }
       ws.onmessage = (e) => {
         const msg: ServerMessage = JSON.parse(e.data)
+        if (msg.event === 'joined' && msg.message) {
+          // server-assigned name — may be suffixed (dev2) if ours was
+          // taken; display + persist it so reconnects stay consistent.
+          // identity is only SAVED once admitted — a pending joiner's
+          // refresh lands back on the join form, not the room
+          setName(msg.message)
+          if (joinRef.current) {
+            joinRef.current.name = msg.message
+            sessionStorage.setItem(
+              `scrumai.join.${sessionId}`,
+              JSON.stringify(joinRef.current)
+            )
+          }
+          setAwaiting(false)
+          setJoined(true)
+        }
         if (msg.event === 'error') {
           setError(msg.message ?? 'Something went wrong')
           setAsking(false)
+          setAwaiting(false) // e.g. the SM declined — back to the form
           setTimeout(() => setError(null), 4000)
         }
         if (msg.event === 'whisper' && msg.message) {
@@ -117,10 +147,15 @@ export default function Room({
         // identity, and skip retrying when a newer socket already won
         if (wsRef.current === ws) wsRef.current = null
         else if (wsRef.current) return
-        if (e.code === 4404) {
+        if (e.code === 4404 || e.code === 4403) {
           sessionStorage.removeItem(`scrumai.join.${sessionId}`)
+          joinRef.current = null
           setWsDead(true)
-          setError('Session not found — it may have already ended.')
+          setDeadMsg(
+            e.code === 4403
+              ? 'You were removed from the session by the Scrum Master.'
+              : 'This session is closed — ask your Scrum Master for a fresh invite link.'
+          )
           return
         }
         if (retries++ < 8) {
@@ -240,8 +275,7 @@ export default function Room({
         <h2 className="mb-6 text-2xl font-bold">Join session {sessionId}</h2>
         {wsDead && (
           <p className="mb-4 rounded-lg border border-rose-800 bg-rose-950/60 px-4 py-2 text-sm text-rose-200">
-            This session is closed — ask your Scrum Master for a fresh
-            invite link.
+            {deadMsg}
           </p>
         )}
         <input
@@ -261,24 +295,30 @@ export default function Room({
           </p>
         )}
         <button
-          disabled={!myName || wsDead}
+          disabled={!myName || wsDead || awaiting}
           onClick={() => {
-            joinRef.current = { name: myName, isSM: isCreator }
-            sessionStorage.setItem(
-              `scrumai.join.${sessionId}`,
-              JSON.stringify(joinRef.current)
-            )
+            joinRef.current = {
+              name: myName,
+              isSM: isCreator,
+              uid: crypto.randomUUID(),
+            }
             send({
               action: 'join',
               name: myName,
               is_scrum_master: isCreator,
+              uid: joinRef.current.uid,
             })
-            setJoined(true)
+            setAwaiting(true)
           }}
           className="w-full rounded-lg bg-indigo-600 py-2 font-semibold hover:bg-indigo-500 disabled:opacity-40"
         >
           Join
         </button>
+        {awaiting && (
+          <p className="mt-3 text-center text-sm text-indigo-300">
+            Waiting for the Scrum Master to let you in…
+          </p>
+        )}
       </div>
     )
   }
@@ -388,6 +428,51 @@ export default function Room({
               </button>
             </div>
           )}
+
+        {/* join requests awaiting SM approval — every newcomer waits
+            here; the SM can ping an existing participant before deciding */}
+        {isSM && !!state?.pending.length && (
+          <div className="rounded-lg border border-indigo-800 bg-indigo-950/60 px-4 py-3 text-sm">
+            <p className="mb-2 font-medium text-indigo-200">
+              Waiting to join
+            </p>
+            <ul className="space-y-1.5">
+              {state.pending.map((n, i) => (
+                <li
+                  key={`${n}-${i}`}
+                  className="flex items-center justify-between"
+                >
+                  <span className="text-slate-200">
+                    {n}
+                    {state.participants.some((p) => p.name === n) && (
+                      <span className="ml-2 text-xs text-amber-300">
+                        name taken — would join as {n}2
+                      </span>
+                    )}
+                  </span>
+                  <span className="flex gap-2">
+                    <button
+                      onClick={() =>
+                        send({ action: 'approve_join', name: n })
+                      }
+                      className="rounded-md bg-emerald-600 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-500"
+                    >
+                      Accept
+                    </button>
+                    <button
+                      onClick={() =>
+                        send({ action: 'deny_join', name: n })
+                      }
+                      className="rounded-md bg-slate-700 px-3 py-1 text-xs font-semibold hover:bg-slate-600"
+                    >
+                      Decline
+                    </button>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
 
         {/* ticket search — SM only; results broadcast to the whole session */}
         {isSM && (
@@ -726,15 +811,26 @@ export default function Room({
                   !p.is_scrum_master &&
                   (p.name in round.votes ? ' ✓' : ' …')}
                 {isSM && p.name !== myName && !p.is_scrum_master && (
-                  <button
-                    onClick={() =>
-                      send({ action: 'delegate', name: p.name })
-                    }
-                    title={`Hand ${p.name} the Scrum Master role`}
-                    className="ml-1 rounded px-1 text-xs text-slate-500 hover:text-amber-300"
-                  >
-                    →SM
-                  </button>
+                  <>
+                    <button
+                      onClick={() =>
+                        send({ action: 'delegate', name: p.name })
+                      }
+                      title={`Hand ${p.name} the Scrum Master role`}
+                      className="ml-1 rounded px-1 text-xs text-slate-500 hover:text-amber-300"
+                    >
+                      →SM
+                    </button>
+                    <button
+                      onClick={() =>
+                        send({ action: 'kick', name: p.name })
+                      }
+                      title={`Remove ${p.name} from the session`}
+                      className="text-xs text-slate-600 hover:text-rose-300"
+                    >
+                      ✕
+                    </button>
+                  </>
                 )}
               </span>
             ))}

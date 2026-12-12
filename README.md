@@ -51,15 +51,18 @@ npm install                         # first time only
 npm run dev
 ```
 
-Open http://localhost:5173 — **Create session**, join as Scrum Master,
-search the Jira backlog inside the room, and share the invite link
-(visible in the header). Teammates open the link, join, and see the same
-tickets — anyone can click a ticket to read its full details. Pick a
-ticket to open its estimation round; hop between tickets freely (open
-rounds pause and resume), close or reopen rounds, and the session keeps
-a running summary of everything covered. Chat publicly, or tick
-**private** (or `/pm …`) for a 1:1 channel with the facilitator that
-nobody else sees.
+Open http://localhost:5173 — **Create session** (you're its Scrum
+Master), search the Jira backlog inside the room, and share the invite
+link (visible in the header). Teammates open the link or paste the
+session ID — each join waits for the SM's **Accept/Decline**; a taken
+name auto-suffixes (`dev2`) and the SM can kick stale entries with ✕.
+The SM can also hand the role over (→SM on a participant, they accept).
+Everyone sees the same tickets — anyone can click one to read its full
+details. Pick a ticket to open its estimation round; hop between tickets
+freely (open rounds pause and resume), close or reopen rounds, and the
+session keeps a running summary of everything covered. Chat publicly, or
+tick **private** (or `/pm …`) for a 1:1 channel with the facilitator
+that nobody else sees.
 
 ## Configuration
 

@@ -8,6 +8,7 @@ export default function App() {
   )
   const [error, setError] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
+  const [joinId, setJoinId] = useState('')
 
   const joinSession = (id: string | null) => {
     setSessionId(id)
@@ -26,6 +27,13 @@ export default function App() {
       })
       .catch((e) => setError(String(e)))
       .finally(() => setCreating(false))
+  }
+
+  // accept a raw session ID or a pasted invite link — people share both
+  const joinExisting = () => {
+    const m = joinId.match(/[?&]session=([\w-]+)/)
+    const id = (m ? m[1] : joinId).trim()
+    if (id) joinSession(id)
   }
 
   if (sessionId) {
@@ -52,11 +60,33 @@ export default function App() {
         disabled={creating}
         className="w-full rounded-lg bg-indigo-600 py-3 font-semibold hover:bg-indigo-500 disabled:opacity-40"
       >
-        {creating ? 'Creating…' : 'Create session'}
+        {creating ? 'Creating…' : 'Create session — as Scrum Master'}
       </button>
-      <p className="mt-4 text-center text-sm text-slate-500">
-        Joining a session? Open the invite link your Scrum Master shared.
-      </p>
+      <div className="mt-6 border-t border-slate-800 pt-6">
+        <p className="mb-3 text-sm text-slate-400">
+          Have a session ID or invite link?
+        </p>
+        <div className="flex gap-2">
+          <input
+            value={joinId}
+            onChange={(e) => setJoinId(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && joinExisting()}
+            placeholder="Session ID or link"
+            className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-4 py-2 text-sm outline-none focus:border-indigo-500"
+          />
+          <button
+            onClick={joinExisting}
+            disabled={!joinId.trim()}
+            className="rounded-lg bg-slate-700 px-4 py-2 text-sm font-semibold hover:bg-slate-600 disabled:opacity-40"
+          >
+            Join
+          </button>
+        </div>
+        <p className="mt-3 text-center text-xs text-slate-500">
+          You'll join as a voter — the Scrum Master can delegate the
+          role in-session.
+        </p>
+      </div>
     </div>
   )
 }

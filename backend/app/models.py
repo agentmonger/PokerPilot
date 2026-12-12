@@ -54,6 +54,10 @@ FIBONACCI_DECK: list[int] = [1, 2, 3, 5, 8, 13, 21]
 class Participant(BaseModel):
     name: str
     is_scrum_master: bool = False
+    # per-tab identity token — distinguishes a real reconnect (same uid)
+    # from a different person typing an already-taken name (suffix them).
+    # Never broadcast — a leaked uid would let a stranger reattach
+    uid: Optional[str] = Field(default=None, exclude=True)
 
 
 class RoundState(BaseModel):
@@ -81,6 +85,9 @@ class SessionState(BaseModel):
     agent_log: list[str] = Field(default_factory=list)  # session-level lines
     # name of a participant the SM offered the role to — they must accept
     delegate_offer: Optional[str] = None
+    # join requests awaiting SM approval — nobody joins a live meeting
+    # unannounced (first joiner/leaderless sessions join directly)
+    pending: list[str] = Field(default_factory=list)
 
 
 # ---------- WebSocket message envelopes ----------
@@ -89,9 +96,10 @@ class ClientMessage(BaseModel):
     """Everything a browser client can send."""
     # join | search | pick | close | remove | clear | vote | approve |
     # adjust | propose | chat | delegate | accept_delegate |
-    # decline_delegate | claim_sm
+    # decline_delegate | claim_sm | kick | approve_join | deny_join
     action: str
     name: Optional[str] = None
+    uid: Optional[str] = None             # join: per-tab identity token
     is_scrum_master: bool = False
     value: Optional[int] = None          # vote value or adjusted estimate
     text: Optional[str] = None           # chat text or search query
@@ -102,6 +110,7 @@ class ClientMessage(BaseModel):
 
 class ServerMessage(BaseModel):
     """Everything the server pushes to clients."""
-    event: str   # state | agent | error | committed | whisper
+    # state | agent | error | committed | whisper | joined
+    event: str
     state: Optional[SessionState] = None
     message: Optional[str] = None

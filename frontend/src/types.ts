@@ -47,10 +47,12 @@ export interface SessionState {
   agent_log: string[]
   // participant the SM offered the role to — they must accept/decline
   delegate_offer: string | null
+  // names waiting for the SM to let them in
+  pending: string[]
 }
 
 export interface ServerMessage {
-  event: 'state' | 'agent' | 'error' | 'committed' | 'whisper'
+  event: 'state' | 'agent' | 'error' | 'committed' | 'whisper' | 'joined'
   state?: SessionState
   message?: string
 }
