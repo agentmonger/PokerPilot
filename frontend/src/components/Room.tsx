@@ -29,7 +29,7 @@ export default function Room({
   const [awaiting, setAwaiting] = useState(false)
   const [name, setName] = useState('')
   const [deadMsg, setDeadMsg] = useState(
-    'This session is closed — ask your Scrum Master for a fresh invite link.'
+    'This session is closed — ask your Scrum Master for a fresh invite link or session ID.'
   )
   const [chat, setChat] = useState('')
   const [pm, setPm] = useState(false) // chat → private 1:1 with the facilitator
@@ -154,7 +154,7 @@ export default function Room({
           setDeadMsg(
             e.code === 4403
               ? 'You were removed from the session by the Scrum Master.'
-              : 'This session is closed — ask your Scrum Master for a fresh invite link.'
+              : 'This session is closed — ask your Scrum Master for a fresh invite link or session ID.'
           )
           return
         }
@@ -270,14 +270,29 @@ export default function Room({
   const smCount = (state?.participants.length ?? 0) - devCount
 
   if (!joined) {
+    // a dead session (4404 gone / 4403 removed) — the form can't do
+    // anything, so offer a way home instead of a disabled button
+    if (wsDead) {
+      return (
+        <div className="mx-auto max-w-md px-6 py-24">
+          <h2 className="mb-6 text-2xl font-bold">
+            Join session {sessionId}
+          </h2>
+          <p className="mb-6 rounded-lg border border-rose-800 bg-rose-950/60 px-4 py-2 text-sm text-rose-200">
+            {deadMsg}
+          </p>
+          <button
+            onClick={onLeave}
+            className="w-full rounded-lg bg-indigo-600 py-2 font-semibold hover:bg-indigo-500"
+          >
+            ← Back to home
+          </button>
+        </div>
+      )
+    }
     return (
       <div className="mx-auto max-w-md px-6 py-24">
         <h2 className="mb-6 text-2xl font-bold">Join session {sessionId}</h2>
-        {wsDead && (
-          <p className="mb-4 rounded-lg border border-rose-800 bg-rose-950/60 px-4 py-2 text-sm text-rose-200">
-            {deadMsg}
-          </p>
-        )}
         <input
           value={name}
           onChange={(e) => setName(e.target.value)}
