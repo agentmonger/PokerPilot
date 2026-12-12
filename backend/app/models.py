@@ -54,6 +54,16 @@ class Ticket(BaseModel):
     extra: dict[str, str] = Field(default_factory=dict)
 
 
+class TicketChange(BaseModel):
+    """An agent-proposed edit to the ticket — queued for SM review,
+    only applied to Jira after explicit approval."""
+    id: str
+    ticket_key: str
+    field: str          # summary | description | labels
+    value: str
+    reason: str = ""
+
+
 class SessionPhase(str, Enum):
     VOTING = "voting"          # cards open
     REVEALED = "revealed"      # votes shown, agent discusses spread
@@ -82,6 +92,7 @@ class RoundState(BaseModel):
     votes: dict[str, int] = Field(default_factory=dict)  # voter -> points
     discussion_notes: list[str] = Field(default_factory=list)
     proposed_points: Optional[int] = None
+    proposed_comment: Optional[str] = None  # the comment draft shown to the SM
     agent_log: list[str] = Field(default_factory=list)   # agent messages for UI
     committed: bool = False
     closed: bool = False           # SM ended the round (committed or not)
@@ -99,6 +110,9 @@ class SessionState(BaseModel):
     agent_log: list[str] = Field(default_factory=list)  # session-level lines
     # name of a participant the SM offered the role to — they must accept
     delegate_offer: Optional[str] = None
+    # ticket edits the agent proposed during discussion — nothing writes
+    # to Jira until the SM approves each change
+    proposed_changes: list[TicketChange] = Field(default_factory=list)
     # join requests awaiting SM approval — nobody joins a live meeting
     # unannounced (first joiner/leaderless sessions join directly)
     pending: list[str] = Field(default_factory=list)

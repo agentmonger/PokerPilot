@@ -70,10 +70,12 @@ class AgentState(TypedDict, total=False):
     messages: Annotated[list, add_messages]
     discussion: str                # agent's latest spoken message
     proposed_points: int | None    # set by the propose tool
+    proposed_comment: str | None   # comment draft the SM reviews pre-approve
     needs_discussion: bool         # set by the start_discussion tool
     reveal_votes: bool             # set by the reveal tool
     committed_points: int | None   # set by the commit_estimate tool
     whispers: list                 # private messages queued by whisper tool
+    suggested_changes: list        # ticket field edits queued for SM review
 
 
 # small models sometimes emit a tool call as raw text instead of a real

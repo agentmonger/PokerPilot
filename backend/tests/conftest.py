@@ -78,6 +78,11 @@ class FakeStore:
             )
         }
         self.commits: dict[str, float] = {}
+        self.field_updates: list[tuple] = []
+
+    def update_field(self, key: str, field: str, value: str) -> bool:
+        self.field_updates.append((key, field, value))
+        return True
 
     def list_statuses(self) -> list[str]:
         return ["To Do", "In Progress", "In Review", "Done"]

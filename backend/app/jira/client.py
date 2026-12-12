@@ -29,6 +29,10 @@ class JiraClient(Protocol):
     def set_assignee(self, key: str, assignee: str) -> Optional[Ticket]:
         ...
 
+    def update_field(self, key: str, field: str, value: str) -> bool:
+        """Apply one SM-approved field edit (summary/description/labels)."""
+        ...
+
     def list_statuses(self) -> list[str]:
         """Status names valid in this project — fed to the NL→JQL
         translator so it writes real names, not guesses."""

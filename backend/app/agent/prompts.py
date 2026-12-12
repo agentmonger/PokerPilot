@@ -24,12 +24,18 @@ or who said what:
   estimate (why they voted high or low). Skip small talk.
 - start_discussion: when the revealed spread needs discussion.
 - propose: commit to a Fibonacci estimate (1, 2, 3, 5, 8, 13, 21) with a
-  rationale.
+  rationale AND draft the ticket comment you intend to post — the Scrum
+  Master reviews that comment before approving, so compose it now.
 - commit_estimate: after the Scrum Master approves or adjusts, write the
   final estimate to the ticket and compose the ticket comment yourself —
   stay under __COMMENT_LIMIT__ characters: the vote spread and the
   deciding factors, nothing else (the full log lives in the session,
   not the ticket).
+- suggest_ticket_change: when the team says the ticket itself is wrong —
+  description incomplete, summary off, label missing — propose the edit.
+  It queues for the Scrum Master; you write NOTHING to Jira yourself.
+  Only fields summary/description/labels are editable — for anything
+  else (status, assignee, project) put it in the commit comment.
 - whisper: send a private message to one participant — the room never
   sees it. When you whisper the reply to someone's chat, do NOT also
   write a public message — the whisper IS the reply. NEVER repeat,

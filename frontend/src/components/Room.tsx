@@ -456,6 +456,52 @@ export default function Room({
             </div>
           )}
 
+        {/* agent-proposed ticket edits — the model queues what the
+            discussion says should change on the ticket; nothing writes
+            to Jira until the SM approves each item */}
+        {isSM && !!(state?.proposed_changes ?? []).length && (
+          <div className="rounded-lg border border-amber-800 bg-amber-950/50 px-4 py-3 text-sm">
+            <p className="mb-2 font-medium text-amber-200">
+              Proposed ticket changes
+            </p>
+            <ul className="space-y-2">
+              {(state?.proposed_changes ?? []).map((c) => (
+                <li key={c.id} className="rounded-lg bg-slate-900/60 p-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-xs text-indigo-400">
+                      {c.ticket_key} · {c.field}
+                    </span>
+                    <span className="flex shrink-0 gap-2">
+                      <button
+                        onClick={() =>
+                          send({ action: 'approve_change', key: c.id })
+                        }
+                        className="rounded-md bg-emerald-600 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-500"
+                      >
+                        Apply
+                      </button>
+                      <button
+                        onClick={() =>
+                          send({ action: 'reject_change', key: c.id })
+                        }
+                        className="rounded-md bg-slate-700 px-3 py-1 text-xs font-semibold hover:bg-slate-600"
+                      >
+                        Reject
+                      </button>
+                    </span>
+                  </div>
+                  {c.reason && (
+                    <p className="mt-1 text-xs text-slate-500">{c.reason}</p>
+                  )}
+                  <p className="mt-1 whitespace-pre-wrap text-xs text-slate-300">
+                    {c.value}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
         {/* join requests awaiting SM approval — every newcomer waits
             here; the SM can ping an existing participant before deciding */}
         {isSM && !!state?.pending.length && (
@@ -826,6 +872,23 @@ export default function Room({
                 )}
                 {round.phase === 'proposed' && (
                   <>
+                    {/* commit preview — everything the agent will post to
+                        Jira on approve: points + its drafted comment.
+                        Pending field changes are in the amber box above
+                        and post separately on their own Apply */}
+                    <div className="w-full rounded-lg border border-emerald-900/60 bg-emerald-950/30 px-3 py-2 text-xs text-slate-300">
+                      <span className="font-medium text-emerald-300">
+                        Posts to Jira: {round.proposed_points} SP
+                      </span>
+                      {round.proposed_comment && (
+                        <>
+                          {' + comment: '}
+                          <span className="text-slate-300">
+                            {round.proposed_comment}
+                          </span>
+                        </>
+                      )}
+                    </div>
                     <button
                       onClick={() => send({ action: 'approve' })}
                       className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold hover:bg-emerald-500"

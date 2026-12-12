@@ -30,6 +30,7 @@ from app.models import (
     SessionPhase,
     SessionState,
     Ticket,
+    TicketChange,
 )
 
 def _env_float(name: str, default: float) -> float:
@@ -99,7 +100,9 @@ class _AgentMemory:
         self._agent["reveal_votes"] = False
         self._agent["committed_points"] = None
         self._agent["proposed_points"] = None
+        self._agent["proposed_comment"] = None
         self._agent["whispers"] = []
+        self._agent["suggested_changes"] = []
         self._agent["messages"] = [
             *self._agent.get("messages", []),
             # phase context keeps the agent grounded — without it the
@@ -213,6 +216,7 @@ class Round:
         self.state.discussion_notes = result.get(
             "discussion_notes", self.state.discussion_notes
         )
+        self._meeting._ingest_changes(result)
         return result
 
     async def push_agent(self, text: str | None) -> None:
@@ -235,6 +239,8 @@ class Round:
         elif result.get("proposed_points") is not None:
             self.state.proposed_points = result["proposed_points"]
             self.state.phase = SessionPhase.PROPOSED
+        if result.get("proposed_comment"):
+            self.state.proposed_comment = result["proposed_comment"]
         if result.get("committed_points") is not None:
             self.state.proposed_points = result["committed_points"]
             self.state.phase = SessionPhase.COMMITTED
@@ -268,11 +274,27 @@ class Meeting:
         self._mem = _AgentMemory(None, store, self._whisper)
 
     async def _agent_turn(self, text: str) -> dict:
-        return await self._mem.turn(
+        result = await self._mem.turn(
             f"{self._snapshot()}\n{text}",
             participants=self.state.participants,
             phase="meeting",
         )
+        self._ingest_changes(result)
+        return result
+
+    def _ingest_changes(self, result: dict) -> None:
+        """Move agent-proposed ticket edits into the session queue —
+        state.proposed_changes is the single source of truth; the agent
+        only queues, the SM decides."""
+        incoming = result.get("suggested_changes") or []
+        if not incoming:
+            return
+        have = {c.id for c in self.state.proposed_changes}
+        for c in incoming:
+            ch = c if isinstance(c, TicketChange) else TicketChange(**c)
+            if ch.id not in have:
+                self.state.proposed_changes.append(ch)
+                have.add(ch.id)
 
     def _snapshot(self) -> str:
         """Ground-truth session state for the lobby agent — without it
@@ -430,6 +452,8 @@ class Meeting:
                 "kick": self._kick,
                 "approve_join": self._approve_join,
                 "deny_join": self._deny_join,
+                "approve_change": self._approve_change,
+                "reject_change": self._reject_change,
             }.get(msg.action)
             if handler is None:
                 await ws.send_text(
@@ -606,6 +630,99 @@ class Meeting:
             pass
         await self._line(f"{target}'s join request was declined.")
 
+    # ---------- proposed ticket changes ----------
+
+    def _find_change(self, cid: str):
+        return next(
+            (c for c in self.state.proposed_changes if c.id == cid), None
+        )
+
+    async def _approve_change(self, ws: WebSocket, msg: ClientMessage) -> None:
+        """SM approves a proposed ticket edit — writes it to Jira."""
+        name = self._connections.get(ws, "")
+        if not self._is_sm(name):
+            await ws.send_text(
+                ServerMessage(
+                    event="error",
+                    message="Only the Scrum Master approves changes.",
+                ).model_dump_json()
+            )
+            return
+        ch = self._find_change((msg.key or "").strip())
+        if ch is None:
+            await ws.send_text(
+                ServerMessage(
+                    event="error", message="No such proposed change."
+                ).model_dump_json()
+            )
+            return
+        self.state.proposed_changes = [
+            c for c in self.state.proposed_changes if c.id != ch.id
+        ]
+        ok = await asyncio.to_thread(
+            self._store.update_field, ch.ticket_key, ch.field, ch.value
+        )
+        if ok:
+            # keep in-memory tickets in sync — otherwise the agent reads
+            # the stale field and proposes the same change again, and the
+            # peek view shows outdated data
+            for t in (
+                [t for t in self.state.tickets if t.key == ch.ticket_key]
+                + [
+                    r.ticket
+                    for r in self._rounds.values()
+                    if r.ticket.key == ch.ticket_key
+                ]
+            ):
+                if ch.field == "labels":
+                    t.labels = sorted(
+                        set(
+                            t.labels
+                            + [
+                                s.strip()
+                                for s in ch.value.split(",")
+                                if s.strip()
+                            ]
+                        )
+                    )
+                else:
+                    setattr(t, ch.field, ch.value)
+            await self._line(
+                f"{name} applied the {ch.field} update on {ch.ticket_key}."
+            )
+        else:
+            await self._line(
+                f"Could not write {ch.field} to {ch.ticket_key} in Jira."
+            )
+        await self.push_state()
+
+    async def _reject_change(self, ws: WebSocket, msg: ClientMessage) -> None:
+        """SM rejects a proposed ticket edit — drops it, no Jira write."""
+        name = self._connections.get(ws, "")
+        if not self._is_sm(name):
+            await ws.send_text(
+                ServerMessage(
+                    event="error",
+                    message="Only the Scrum Master rejects changes.",
+                ).model_dump_json()
+            )
+            return
+        ch = self._find_change((msg.key or "").strip())
+        if ch is None:
+            await ws.send_text(
+                ServerMessage(
+                    event="error", message="No such proposed change."
+                ).model_dump_json()
+            )
+            return
+        self.state.proposed_changes = [
+            c for c in self.state.proposed_changes if c.id != ch.id
+        ]
+        await self._line(
+            f"{name} rejected the {ch.field} update on {ch.ticket_key}."
+        )
+        await self.push_state()
+
     async def _search(self, ws: WebSocket, msg: ClientMessage) -> None:
         name = self._connections.get(ws, "")
         if not self._is_sm(name):
@@ -693,6 +810,11 @@ class Meeting:
         self.state.tickets = [
             t for t in self.state.tickets if t.key != key
         ]
+        # queued edits die with the ticket — approving one would write
+        # to a Jira issue the session no longer tracks
+        self.state.proposed_changes = [
+            c for c in self.state.proposed_changes if c.ticket_key != key
+        ]
         if closed_open:
             await self._line(
                 f"{name} removed {key} from the bucket "
@@ -723,6 +845,7 @@ class Meeting:
             return
         # closed rounds keep their entry in rounds{} + session summary
         self.state.tickets = []
+        self.state.proposed_changes = []
         await self.push_state()
 
     # ---------- Scrum Master role: offer / accept / claim ----------
@@ -1201,6 +1324,9 @@ class Meeting:
                 name, "The facilitator hit an error — check the backend log."
             )
             return
+        # a private ask can inspect the live ticket and may legitimately
+        # propose a field change — don't let it fall into the void
+        self._ingest_changes(result)
         reply = result.get("discussion")
         if reply:
             await self._whisper(name, f"**You asked:** {question}\n\n{reply}")

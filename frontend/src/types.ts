@@ -44,12 +44,21 @@ export interface RoundState {
   votes: Record<string, number>
   discussion_notes: string[]
   proposed_points: number | null
+  proposed_comment: string | null
   agent_log: string[]
   committed: boolean
   closed: boolean
 }
 
 // the meeting: participants + ticket pool + rounds
+export interface TicketChange {
+  id: string
+  ticket_key: string
+  field: string
+  value: string
+  reason: string
+}
+
 export interface SessionState {
   session_id: string
   participants: Participant[]
@@ -60,6 +69,8 @@ export interface SessionState {
   agent_log: string[]
   // participant the SM offered the role to — they must accept/decline
   delegate_offer: string | null
+  // agent-proposed ticket edits awaiting SM approval
+  proposed_changes: TicketChange[]
   // names waiting for the SM to let them in
   pending: string[]
 }

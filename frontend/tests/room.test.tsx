@@ -68,6 +68,7 @@ const round = (over: Partial<RoundState> = {}): RoundState => ({
   votes: {},
   discussion_notes: [],
   proposed_points: null,
+  proposed_comment: null,
   agent_log: [],
   committed: false,
   closed: false,
@@ -86,6 +87,7 @@ const state = (over: Partial<SessionState> = {}): SessionState => ({
   rounds: {},
   agent_log: [],
   delegate_offer: null,
+  proposed_changes: [],
   pending: [],
   ...over,
 })
@@ -213,6 +215,49 @@ describe('SM controls', () => {
     expect(ws.last()).toEqual({ action: 'remove', key: 'SCRUM-1' })
   })
 
+  it('proposed change card: Apply sends approve_change, Reject reject_change', async () => {
+    const ws = await joinAndEnter('boss')
+    pushState(
+      ws,
+      state({
+        proposed_changes: [
+          {
+            id: 'abc123',
+            ticket_key: 'SCRUM-1',
+            field: 'description',
+            value: 'Better description here',
+            reason: 'team flagged it',
+          },
+        ],
+      })
+    )
+    expect(screen.getByText(/Proposed ticket changes/)).toBeTruthy()
+    expect(screen.getByText('Better description here')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    expect(ws.last()).toEqual({ action: 'approve_change', key: 'abc123' })
+    fireEvent.click(screen.getByRole('button', { name: 'Reject' }))
+    expect(ws.last()).toEqual({ action: 'reject_change', key: 'abc123' })
+  })
+
+  it('voters never see the proposed-changes panel', async () => {
+    const ws = await joinAndEnter('dev')
+    pushState(
+      ws,
+      state({
+        proposed_changes: [
+          {
+            id: 'abc123',
+            ticket_key: 'SCRUM-1',
+            field: 'description',
+            value: 'x',
+            reason: '',
+          },
+        ],
+      })
+    )
+    expect(screen.queryByText(/Proposed ticket changes/)).toBeNull()
+  })
+
   it('→SM chip sends delegate', async () => {
     const ws = await joinAndEnter('boss')
     pushState(ws, state())
@@ -248,6 +293,30 @@ describe('voter flow', () => {
     pushState(ws, state())
     expect(screen.queryByRole('button', { name: 'Search' })).toBeNull()
     expect(screen.queryByTitle('Hand dev the Scrum Master role')).toBeNull()
+  })
+
+  it('proposed phase shows the commit preview with the comment draft', async () => {
+    const ws = await joinAndEnter('boss')
+    pushState(
+      ws,
+      state({
+        tickets: [ticket('SCRUM-1')],
+        rounds: {
+          'SCRUM-1': round({
+            phase: 'proposed',
+            proposed_points: 5,
+            proposed_comment: 'Votes 3/5/8 — settled on 5.',
+          }),
+        },
+        active_ticket: 'SCRUM-1',
+      })
+    )
+    expect(screen.getByText(/Posts to Jira: 5 SP/)).toBeTruthy()
+    expect(screen.getByText(/Votes 3\/5\/8/)).toBeTruthy()
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Approve 5 SP' })
+    )
+    expect(ws.last()).toEqual({ action: 'approve' })
   })
 
   it('Take the role sends claim_sm when the roster is leaderless', async () => {

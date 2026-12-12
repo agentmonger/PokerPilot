@@ -255,6 +255,33 @@ class JiraRestClient:
         )
         return self.get_ticket(key)
 
+    def update_field(self, key: str, field: str, value: str) -> bool:
+        """Write one SM-approved field edit. Whitelisted shapes only —
+        wrong value types (ADF for description, list for labels) would
+        silently corrupt the issue."""
+        try:
+            if field == "description":
+                payload = _text_to_adf(value)
+            elif field == "labels":
+                # PUT labels replaces the whole list — merge so an
+                # "add a label" suggestion can't wipe existing ones
+                cur = self.get_ticket(key)
+                existing = set(cur.labels if cur else [])
+                new = {
+                    s.strip() for s in value.split(",") if s.strip()
+                }
+                payload = sorted(existing | new)
+            elif field == "summary":
+                payload = value.strip()
+            else:
+                return False
+            self._req(
+                "PUT", f"/issue/{key}", json={"fields": {field: payload}}
+            )
+            return True
+        except Exception:
+            return False
+
     def add_comment(self, key: str, body: str) -> Optional[Ticket]:
         self._req(
             "POST", f"/issue/{key}/comment",
