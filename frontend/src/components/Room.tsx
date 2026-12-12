@@ -265,6 +265,13 @@ export default function Room({
   const covered = Object.values(state?.rounds ?? {}).filter((r) => r.closed)
   const committed = covered.filter((r) => r.committed)
   const totalSP = committed.reduce((s, r) => s + (r.proposed_points ?? 0), 0)
+  // tickets that arrived already estimated — a different kind of "done":
+  // no round needed unless the SM re-estimates (a committed round on one
+  // counts under committed, not here)
+  const preSet = (state?.tickets ?? []).filter(
+    (t) => t.story_points != null && !state?.rounds[t.key]?.committed
+  )
+  const preSetSP = preSet.reduce((s, t) => s + (t.story_points ?? 0), 0)
   const devCount =
     state?.participants.filter((p) => !p.is_scrum_master).length ?? 0
   const smCount = (state?.participants.length ?? 0) - devCount
@@ -396,6 +403,7 @@ export default function Room({
             {devCount} dev{devCount === 1 ? '' : 's'} ·{' '}
             {state.tickets.length} in bucket · {covered.length} covered ·{' '}
             {totalSP} SP committed
+            {preSetSP > 0 && ` · ${preSetSP} SP already set`}
           </p>
         )}
 
@@ -852,12 +860,13 @@ export default function Room({
           </div>
         </div>
 
-        {/* session summary — what we've covered so far */}
-        {covered.length > 0 && (
+        {/* session summary — what we've covered so far, plus tickets
+            that came in already estimated (no round needed) */}
+        {(covered.length > 0 || preSet.length > 0) && (
           <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
-            <p className="mb-2 text-sm text-slate-400">
-              Session summary ({covered.length} covered)
-            </p>
+            {/* the stats strip up top carries the counts — this list is
+                the per-ticket detail, no need to repeat numbers */}
+            <p className="mb-2 text-sm text-slate-400">Session summary</p>
             <ul className="space-y-1 text-sm">
               {covered.map((r) => (
                 <li key={r.ticket_key} className="flex items-center gap-2">
@@ -871,6 +880,14 @@ export default function Room({
                   ) : (
                     <span className="text-slate-500">closed unestimated</span>
                   )}
+                </li>
+              ))}
+              {preSet.map((t) => (
+                <li key={t.key} className="flex items-center gap-2">
+                  <span className="font-mono text-indigo-400">{t.key}</span>
+                  <span className="text-slate-400">
+                    {t.story_points} SP — already set
+                  </span>
                 </li>
               ))}
             </ul>
