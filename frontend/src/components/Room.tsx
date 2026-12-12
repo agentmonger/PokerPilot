@@ -1163,13 +1163,31 @@ export default function Room({
               {peeked.reporter ? ` · Reporter: ${peeked.reporter}` : ''}
               {peeked.sprint ? ` · Sprint: ${peeked.sprint}` : ''}
             </p>
-            {peeked.links.length > 0 && (
+            {/* every other field Jira exposes — Acceptance Criteria,
+                Priority, per-project customs — labeled by Jira itself.
+                ?? guards: a state from an older backend lacks the field
+                entirely, and undefined must not crash the render */}
+            {Object.entries(peeked.extra ?? {}).length > 0 && (
+              <div className="space-y-1.5 border-t border-slate-800 pt-3">
+                {Object.entries(peeked.extra ?? {}).map(([name, val]) => (
+                  <p key={name} className="text-xs">
+                    <span className="font-medium text-slate-400">
+                      {name}:
+                    </span>{' '}
+                    <span className="whitespace-pre-wrap text-slate-300">
+                      {val}
+                    </span>
+                  </p>
+                ))}
+              </div>
+            )}
+            {(peeked.links ?? []).length > 0 && (
               <div>
                 <p className="mb-1 text-xs font-medium text-slate-400">
-                  Linked issues ({peeked.links.length})
+                  Linked issues ({(peeked.links ?? []).length})
                 </p>
                 <ul className="space-y-1.5">
-                  {peeked.links.map((l) => (
+                  {(peeked.links ?? []).map((l) => (
                     <li
                       key={`${l.relation}-${l.key}`}
                       className="flex items-center gap-2 rounded-lg bg-slate-800/70 p-2 text-xs"

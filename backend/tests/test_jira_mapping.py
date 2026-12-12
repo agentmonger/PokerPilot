@@ -6,6 +6,14 @@ from app.jira.jira_client import JiraRestClient
 def _client() -> JiraRestClient:
     c = object.__new__(JiraRestClient)  # skip __init__ (needs Jira creds)
     c._sp_field = "customfield_10016"
+    # pre-seed the /field map — _field_names() would hit the network
+    c._field_name_map = {
+        "customfield_10016": "Story point estimate",
+        "customfield_10034": "Acceptance Criteria",
+        "priority": "Priority",
+        "project": "Project",
+        "worklog": "Log work",
+    }
     return c
 
 
@@ -98,3 +106,49 @@ def test_multiple_links_all_mapped():
     ]
     t = _client()._to_ticket(_issue(issuelinks=links))
     assert [l.key for l in t.links] == ["SCRUM-0", "SCRUM-1", "SCRUM-2"]
+
+
+def test_custom_field_lands_in_extra_by_display_name():
+    t = _client()._to_ticket(
+        _issue(
+            customfield_10034={
+                "type": "doc",
+                "version": 1,
+                "content": [
+                    {
+                        "type": "paragraph",
+                        "content": [
+                            {"type": "text", "text": "User can log out"}
+                        ],
+                    }
+                ],
+            }
+        )
+    )
+    assert t.extra.get("Acceptance Criteria") == "User can log out"
+
+
+def test_standard_option_fields_render_their_value():
+    t = _client()._to_ticket(
+        _issue(
+            priority={"name": "High"},
+            project={"key": "SCRUM", "name": "Scrum"},
+        )
+    )
+    assert t.extra.get("Priority") == "High"
+    assert t.extra.get("Project") == "Scrum"
+
+
+def test_empty_and_unmapped_fields_stay_out():
+    t = _client()._to_ticket(
+        _issue(
+            customfield_99999="secret",          # no name — skipped
+            worklog={"total": 3},                # noise — skipped
+            customfield_10034=None,              # empty — skipped
+            customfield_10016=5,                 # SP field — mapped, not extra
+        )
+    )
+    assert "secret" not in t.extra.values()
+    assert "Log work" not in t.extra
+    assert "Acceptance Criteria" not in t.extra
+    assert "Story point estimate" not in t.extra

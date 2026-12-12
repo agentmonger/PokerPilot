@@ -19,6 +19,10 @@ export interface Ticket {
   sprint: string | null
   comments: string[]
   links: LinkedTicket[]
+  // every other Jira field this instance exposes, by display name —
+  // "Acceptance Criteria", "Priority"... per-project custom fields
+  // land here without a schema change
+  extra: Record<string, string>
 }
 
 export type Phase =

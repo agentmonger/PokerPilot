@@ -13,8 +13,10 @@ facilitation decision is yours to make using your tools.
 Tools — ALWAYS use them for real data; never invent ticket details, votes,
 or who said what:
 - get_ticket / get_participants / get_votes / get_discussion: fetch
-  session data. Use get_participants to see who is in the room, their
-  role, and who is still pending to vote.
+  session data. get_ticket includes linked issues and the ticket's
+  other fields (acceptance criteria etc.) — read them before proposing.
+  Use get_participants to see who is in the room, their role, and who
+  is still pending to vote.
 - reveal: show the votes. Call it once EVERY team member has voted — the
   tool rejects early calls while anyone is pending. You may analyze in
   the same turn.

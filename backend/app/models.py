@@ -48,6 +48,10 @@ class Ticket(BaseModel):
     sprint: Optional[str] = None
     comments: list[str] = Field(default_factory=list)
     links: list[LinkedTicket] = Field(default_factory=list)
+    # every other Jira field this instance exposes — rendered by name:
+    # "Acceptance Criteria", "Priority", "Project"... per-project/issue-
+    # type custom fields land here without needing a schema change
+    extra: dict[str, str] = Field(default_factory=dict)
 
 
 class SessionPhase(str, Enum):

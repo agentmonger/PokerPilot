@@ -37,11 +37,24 @@ def get_ticket(state: Annotated[dict, InjectedState]) -> str:
             "No ticket selected yet — the Scrum Master picks one "
             "to open a round."
         )
-    return (
+    out = (
         f"{t.key} — {t.summary}\n"
         f"Type: {t.type.value} | Labels: {', '.join(t.labels) or 'none'}\n"
         f"Description:\n{t.description}"
     )
+    if t.extra:
+        # acceptance criteria / priority / per-project customs — the
+        # fields that actually shape an estimate
+        listed = "\n".join(
+            f"  {k}: {v}" for k, v in list(t.extra.items())[:12]
+        )
+        out += f"\nOther fields:\n{listed}"
+    if t.links:
+        linked = ", ".join(
+            f"{l.relation} {l.key}" for l in t.links[:8]
+        )
+        out += f"\nLinked: {linked}"
+    return out
 
 
 @tool

@@ -59,6 +59,7 @@ const ticket = (key: string): Ticket => ({
   sprint: null,
   comments: [],
   links: [],
+  extra: {},
 })
 
 const round = (over: Partial<RoundState> = {}): RoundState => ({
@@ -293,6 +294,21 @@ describe('search + chat', () => {
 })
 
 describe('round browsing', () => {
+  it('peek survives a state missing links/extra (older backend)', async () => {
+    // regression: Object.entries(undefined) crashed the whole render
+    const ws = await joinAndEnter('dev')
+    const legacy = {
+      ...ticket('SCRUM-1'),
+      links: undefined,
+      extra: undefined,
+    } as unknown as Ticket
+    pushState(ws, state({ tickets: [legacy] }))
+    fireEvent.click(screen.getByText('SCRUM-1'))
+    // modal still opens — just without the new sections
+    expect(screen.getByText('No description.')).toBeTruthy()
+    expect(screen.queryByText(/Linked issues/)).toBeNull()
+  })
+
   it('peeking a ticket lists its linked issues', async () => {
     const ws = await joinAndEnter('dev')
     pushState(

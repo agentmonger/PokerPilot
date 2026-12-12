@@ -32,6 +32,28 @@ def _adf_to_text(node) -> str:
     return parts
 
 
+def _field_to_text(v) -> str:
+    """Render one Jira field value as short display text — values arrive
+    as strings, ADF docs, option objects ({value}/{name}), user objects
+    ({displayName}), numbers, or lists of those."""
+    if v is None:
+        return ""
+    if isinstance(v, str):
+        return v.strip()
+    if isinstance(v, (int, float)):
+        return str(v)
+    if isinstance(v, dict):
+        if "content" in v:  # ADF doc (descriptions, rich custom fields)
+            return _adf_to_text(v).strip()
+        for k in ("value", "name", "displayName", "label", "key"):
+            if v.get(k):
+                return str(v[k])
+        return ""
+    if isinstance(v, list):
+        return ", ".join(t for t in (_field_to_text(i) for i in v) if t)
+    return ""
+
+
 def _text_to_adf(text: str) -> dict:
     """Wrap plain text into a minimal ADF document (one para per line)."""
     return {
@@ -57,6 +79,7 @@ class JiraRestClient:
         self._jql = os.getenv("JIRA_JQL", "ORDER BY created DESC")
         self._sp_field = os.getenv("JIRA_STORY_POINTS_FIELD") or self._detect_sp_field()
         self._statuses: Optional[list[str]] = None
+        self._field_name_map: Optional[dict[str, str]] = None
 
     def project_key(self) -> Optional[str]:
         """Project key parsed from the configured JQL (e.g. 'SCRUM')."""
@@ -99,11 +122,32 @@ class JiraRestClient:
         return None
 
     def _fields(self) -> str:
-        fields = (
-            "summary,description,issuetype,status,assignee,reporter,"
-            "labels,comment,issuelinks"
-        )
-        return f"{fields},{self._sp_field}" if self._sp_field else fields
+        # *all = every field this Jira exposes — custom fields differ per
+        # project/issue-type, so the only generic way to see them is to
+        # ask for everything and let _to_ticket skip what it knows
+        return "*all"
+
+    # fields already mapped onto Ticket (or noise never worth showing)
+    _CORE_FIELDS = {
+        "summary", "description", "issuetype", "status", "assignee",
+        "reporter", "labels", "comment", "issuelinks", "attachment",
+        "worklog", "timetracking", "votes", "watches", "workratio",
+        "security", "lastViewed", "subtasks",
+    }
+
+    def _field_names(self) -> dict[str, str]:
+        # field-id -> human name ("customfield_10034" -> "Acceptance
+        # Criteria"). Fetched once; per-project fields differ, so the
+        # only generic way to label extras is to ask Jira itself
+        if self._field_name_map is None:
+            try:
+                data = self._req("GET", "/field").json()
+                self._field_name_map = {
+                    f["id"]: f["name"] for f in data
+                }
+            except Exception:
+                self._field_name_map = {}
+        return self._field_name_map
 
     # ---------- mapping ----------
 
@@ -149,7 +193,27 @@ class JiraRestClient:
             labels=f.get("labels") or [],
             comments=[c for c in comments if c],
             links=links,
+            extra=self._extras(f),
         )
+
+    def _extras(self, f: dict) -> dict[str, str]:
+        """Everything Jira returned that we didn't explicitly map —
+        acceptance criteria, priority, project, sprint, per-project
+        custom fields. Labeled via /field metadata; anything that won't
+        render to text is dropped."""
+        skip = self._CORE_FIELDS | {self._sp_field}
+        names = self._field_names()
+        out: dict[str, str] = {}
+        for fid, val in sorted(f.items()):
+            if fid in skip or val in (None, "", [], {}):
+                continue
+            name = names.get(fid)
+            if not name:
+                continue
+            text = _field_to_text(val)
+            if text:
+                out[name] = text[:500]
+        return out
 
     # ---------- JiraClient interface ----------
 
