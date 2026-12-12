@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions & discussion
+    url: https://github.com/habeshaschool/PokerPilot/discussions
+    about: Ask questions, share setups, or brainstorm in GitHub Discussions
+  - name: Security vulnerability
+    url: https://github.com/habeshaschool/PokerPilot/security/advisories/new
+    about: Report privately — see SECURITY.md. Never open a public issue for security problems.
