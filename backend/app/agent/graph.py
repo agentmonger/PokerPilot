@@ -208,24 +208,34 @@ _EXTRACT_JSON = re.compile(r"\{.*\}", re.S)
 
 def _parse_extracted_changes(
     text: str, ticket_key: str
-) -> list[TicketChange]:
+) -> list[TicketChange] | None:
     """Tolerant parser for the extractor's answer — small models wrap
-    JSON in prose, so grab the first {...} block and validate shape."""
+    JSON in prose, so grab the first {...} block and validate shape.
+    Returns None when the output can't be parsed at all (caller keeps
+    the cursor so a retry can re-run); [] means a legit 'nothing to
+    change' answer. Accepts both {"f": {"value":...}} and {"f": "..."}."""
     m = _EXTRACT_JSON.search(text or "")
     if not m:
-        return []
+        return None
     try:
         data = json.loads(m.group(0))
     except json.JSONDecodeError:
-        return []
+        return None
     if not isinstance(data, dict):
-        return []
+        return None
     out: list[TicketChange] = []
     for raw_field, spec in data.items():
         field = _FIELD_ALIASES.get(str(raw_field).strip().lower())
-        if field is None or not isinstance(spec, dict):
+        if field is None:
             continue
-        value = str(spec.get("value") or "").strip()
+        # models simplify the schema — a bare string IS the value
+        if isinstance(spec, str):
+            value, reason = spec.strip(), ""
+        elif isinstance(spec, dict):
+            value = str(spec.get("value") or "").strip()
+            reason = str(spec.get("reason") or "")
+        else:
+            continue
         if not value:
             continue
         out.append(
@@ -234,7 +244,7 @@ def _parse_extracted_changes(
                 ticket_key=ticket_key,
                 field=field,
                 value=value,
-                reason=str(spec.get("reason") or ""),
+                reason=reason,
             )
         )
     return out
@@ -242,11 +252,13 @@ def _parse_extracted_changes(
 
 def extract_ticket_changes(
     chat_log: list[str], ticket: Ticket
-) -> list[TicketChange]:
-    """One-shot extraction over the round's whole discussion."""
+) -> list[TicketChange] | None:
+    """One-shot extraction over the round's whole discussion.
+    None = no usable answer (LLM down or unparseable) — the caller
+    leaves the cursor unmoved so the review button can retry."""
     llm = _get_llm()
     if llm is None:
-        return []
+        return None
     resp = llm.invoke(
         [
             SystemMessage(_EXTRACT_SYSTEM),
@@ -258,7 +270,12 @@ def extract_ticket_changes(
             ),
         ]
     )
-    return _parse_extracted_changes(str(resp.content), ticket.key)
+    raw = str(resp.content)
+    parsed = _parse_extracted_changes(raw, ticket.key)
+    if parsed is None:
+        # diagnosable — the next 'no changes' report needs evidence
+        print(f"[extract] unparseable output for {ticket.key}: {raw[:400]}")
+    return parsed
 
 
 _POLISH_SYSTEM = """You clean up Jira field text a Scrum Master approved.

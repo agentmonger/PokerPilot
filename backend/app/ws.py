@@ -337,6 +337,9 @@ class Meeting:
 
             traceback.print_exc()
             return
+        if changes is None:
+            # no usable answer — leave the cursor so Review can retry
+            return
         rnd._chat_extracted = len(rnd._chat_log)
         if changes:
             self._queue_changes(changes)

@@ -204,6 +204,7 @@ def test_extractor_parser_maps_aliases_and_shapes():
         ' "status": {"value": "Done", "reason": "x"}} done.',
         "SCRUM-1",
     )
+    assert out is not None
     by_field = {c.field: c.value for c in out}
     assert by_field == {
         "summary": "Create report page",
@@ -214,11 +215,28 @@ def test_extractor_parser_maps_aliases_and_shapes():
 def test_extractor_parser_ignores_empty_and_garbage():
     from app.agent.graph import _parse_extracted_changes
 
-    assert _parse_extracted_changes("no json here", "SCRUM-1") == []
+    # unparseable -> None (caller keeps the cursor; review can retry)
+    assert _parse_extracted_changes("no json here", "SCRUM-1") is None
+    assert _parse_extracted_changes("{bad json", "SCRUM-1") is None
+    assert _parse_extracted_changes('["a","b"]', "SCRUM-1") is None
+    # legit "nothing to change" -> empty list
     assert _parse_extracted_changes("{}", "SCRUM-1") == []
     assert _parse_extracted_changes(
         '{"description": {"value": "  ", "reason": "x"}}', "SCRUM-1"
     ) == []
+
+
+def test_extractor_parser_accepts_bare_string_values():
+    """Small models simplify the schema — {"summary": "text"} must
+    still land as a change, not be silently dropped."""
+    from app.agent.graph import _parse_extracted_changes
+
+    out = _parse_extracted_changes(
+        '{"summary": "New title", "labels": "bug, ui"}', "SCRUM-1"
+    )
+    assert out is not None
+    by_field = {c.field: c.value for c in out}
+    assert by_field == {"summary": "New title", "labels": "bug, ui"}
 
 
 def test_approve_change_writes_sm_edited_value(meeting):
@@ -438,5 +456,30 @@ def test_extract_runs_only_when_chat_grew(meeting, monkeypatch):
         await meeting._extract_changes(rnd)
         assert len(calls) == 1
         assert len(meeting.state.proposed_changes) == 1
+
+    run(t())
+
+
+def test_extract_failure_leaves_cursor_for_retry(meeting, monkeypatch):
+    """An unusable LLM answer (None) must NOT advance the cursor —
+    the next Review click re-runs over the same discussion."""
+    import app.ws as ws_mod
+
+    calls = []
+    monkeypatch.setattr(
+        ws_mod,
+        "extract_ticket_changes",
+        lambda log, ticket: calls.append(1) or None,
+    )
+
+    async def t():
+        boss = await _sm(meeting)
+        rnd = await setup_round(meeting, boss)
+        rnd._chat_log = ["dev: change the title"]
+        await meeting._extract_changes(rnd)
+        assert calls == [1] and rnd._chat_extracted == 0
+        # retry re-runs — the cursor was never consumed
+        await meeting._extract_changes(rnd)
+        assert calls == [1, 1]
 
     run(t())
