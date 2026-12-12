@@ -73,11 +73,33 @@ def _project_key() -> str | None:
     return m.group(1) if m else None
 
 
-def to_jql(text: str, statuses: list[str] | None = None) -> str:
+def to_jql(
+    text: str,
+    statuses: list[str] | None = None,
+    validate=None,
+) -> str:
     """Translate a natural-language request into JQL. Raises RuntimeError
     if the LLM is unreachable or the request isn't translatable.
     `statuses` are the project's real status names — feeding them to the
-    model stops it inventing 'Todo' instead of 'To Do'."""
+    model stops it inventing 'Todo' instead of 'To Do'.
+    `validate` (jql -> error-or-None) adds one bounded self-correction:
+    if Jira rejects the first attempt, the model sees its own broken
+    JQL plus the error and fixes it — silent 400s become self-heals."""
+    jql = _translate(text, statuses)
+    if validate is not None and (err := validate(jql)):
+        fixed = _translate(
+            f"{text.strip()}\n\nYour previous JQL `{jql}` was rejected: "
+            f"{err}\nReturn ONLY the corrected JQL.",
+            statuses,
+        )
+        # keep the repair even if it also fails — its error surfaces
+        # honestly; the alternative is showing the same broken query
+        return fixed
+    return jql
+
+
+def _translate(text: str, statuses: list[str] | None = None) -> str:
+    """One LLM shot: NL -> JQL, then deterministic enforcement."""
     llm = _get_llm()
     if llm is None:
         raise RuntimeError(

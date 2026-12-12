@@ -486,11 +486,21 @@ class Meeting:
                 statuses = await asyncio.to_thread(self._store.list_statuses)
             except Exception:
                 statuses = []
+            def _check(j: str) -> str | None:
+                try:
+                    self._store.list_tickets(j)
+                    return None
+                except Exception as e:
+                    return str(e)
+
             try:
                 # LLM translate + Jira fetch are blocking — thread them so
                 # the event loop (all sessions, pings, broadcasts) stays
-                # alive while Ollama queues behind an in-flight turn
-                jql = await asyncio.to_thread(to_jql, text, statuses=statuses)
+                # alive while Ollama queues behind an in-flight turn.
+                # validate= gives the model one self-correction on bad JQL
+                jql = await asyncio.to_thread(
+                    to_jql, text, statuses=statuses, validate=_check
+                )
             except RuntimeError as e:
                 await ws.send_text(
                     ServerMessage(

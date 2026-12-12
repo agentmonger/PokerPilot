@@ -76,8 +76,16 @@ def ask_tickets(req: AskRequest) -> dict:
         statuses = store.list_statuses()
     except Exception:
         statuses = []
+    def _check(j: str) -> str | None:
+        try:
+            store.list_tickets(j)
+            return None
+        except Exception as e:
+            return str(e)
+
     try:
-        jql = to_jql(req.text, statuses=statuses)
+        # validate= lets the model fix its own rejected JQL once
+        jql = to_jql(req.text, statuses=statuses, validate=_check)
     except RuntimeError as e:
         raise HTTPException(503, str(e)) from e
     try:
