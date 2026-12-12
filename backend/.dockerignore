@@ -1,0 +1,11 @@
+# secrets never enter the image
+.env
+*.env
+!.env.example
+# dev artifacts
+__pycache__/
+*.pyc
+.venv/
+venv/
+tests/
+server.log

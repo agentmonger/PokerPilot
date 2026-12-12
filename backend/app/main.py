@@ -19,14 +19,20 @@ from app.ws import RoomManager
 
 load_dotenv(os.path.join(BACKEND_ROOT, ".env"))
 
-if not os.getenv("JIRA_DOMAIN"):
+if os.getenv("DEMO_MODE", "").lower() in ("1", "true", "yes"):
+    from app.jira.demo_store import DemoStore
+
+    store = DemoStore()
+    print("DEMO_MODE: serving canned tickets — nothing touches real Jira")
+elif not os.getenv("JIRA_DOMAIN"):
     raise RuntimeError(
         "JIRA_DOMAIN is not set — configure JIRA_DOMAIN, JIRA_EMAIL and "
-        "JIRA_API_TOKEN in backend/.env (see backend/.env.example)."
+        "JIRA_API_TOKEN in backend/.env (see backend/.env.example), or "
+        "set DEMO_MODE=1 to try the app with canned tickets."
     )
-
-store = JiraRestClient()
-print(f"Jira store: {os.environ['JIRA_DOMAIN']}")
+else:
+    store = JiraRestClient()
+    print(f"Jira store: {os.environ['JIRA_DOMAIN']}")
 rooms = RoomManager(store)
 
 app = FastAPI(title="PokerPilot", version="0.1.0")

@@ -31,7 +31,30 @@ approval) writes story points back to the ticket store.
 
 ## Run
 
-Three processes, three terminals:
+### Docker — one command, no Jira needed
+
+```powershell
+docker compose up
+```
+
+Then open http://localhost:8080. The stack pulls the Ollama model on
+first run (~5 GB — grab a coffee) and starts in **DEMO_MODE**: a canned
+backlog (project `DEMO`) with all writes kept in memory, so you can try
+the whole flow — sessions, estimating, Jira writes — with zero
+credentials. To run against real Jira instead:
+
+```powershell
+DEMO_MODE=0 JIRA_DOMAIN=you.atlassian.net JIRA_EMAIL=you@co.com `
+  JIRA_API_TOKEN=… JIRA_JQL="project = SCRUM" docker compose up
+```
+
+CPU works but the default 8B model is slow — a GPU helps a lot
+(uncomment the `deploy` block in `docker-compose.yml` on NVIDIA).
+
+### Local dev (3 terminals)
+
+Prereqs: Python 3.11+, Node 18+, Ollama running, Jira credentials (or
+`DEMO_MODE=1` in `backend/.env`).
 
 ```powershell
 # 1. Ollama — usually already running in the tray after install.

@@ -1,0 +1,61 @@
+# One-command demo: `docker compose up` → http://localhost:8080
+# Runs DEMO_MODE=1 by default — canned backlog, no Jira credentials.
+# For real Jira: DEMO_MODE=0 JIRA_DOMAIN=… JIRA_EMAIL=… JIRA_API_TOKEN=… \
+#   JIRA_JQL=… docker compose up
+# CPU works but the 8B model is slow; give Ollama a GPU if you have one
+# (uncomment the deploy block below on NVIDIA + nvidia-container-toolkit).
+services:
+  ollama:
+    image: ollama/ollama:latest
+    volumes:
+      - ollama-models:/root/.ollama
+    restart: unless-stopped
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+
+  # pulls the model once the server is up, then exits
+  ollama-init:
+    image: ollama/ollama:latest
+    depends_on:
+      - ollama
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.1:8b}
+    entrypoint: ["sh", "-c"]
+    command:
+      - "until ollama list >/dev/null 2>&1; do sleep 2; done; ollama pull \"$OLLAMA_MODEL\""
+    restart: "no"
+
+  backend:
+    build: ./backend
+    environment:
+      SERVER_PORT: "8001"
+      CORS_ORIGINS: http://localhost:8080,http://127.0.0.1:8080
+      OLLAMA_BASE_URL: http://ollama:11434
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.1:8b}
+      DEMO_MODE: ${DEMO_MODE:-1}
+      JIRA_DOMAIN: ${JIRA_DOMAIN:-}
+      JIRA_EMAIL: ${JIRA_EMAIL:-}
+      JIRA_API_TOKEN: ${JIRA_API_TOKEN:-}
+      # empty falls back to the client's default ("ORDER BY created DESC")
+      JIRA_JQL: ${JIRA_JQL:-}
+    depends_on:
+      ollama-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "8080:80"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+volumes:
+  ollama-models:
