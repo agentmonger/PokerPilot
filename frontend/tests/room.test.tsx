@@ -169,7 +169,7 @@ describe('SM controls', () => {
     expect(ws.last()).toEqual({ action: 'pick', key: 'SCRUM-1' })
   })
 
-  it('✕ on a closed ticket removes in one tap', async () => {
+  it('✕ on a closed ticket arms, then removes on second tap', async () => {
     const ws = await joinAndEnter('boss')
     pushState(
       ws,
@@ -179,7 +179,18 @@ describe('SM controls', () => {
       })
     )
     fireEvent.click(screen.getByTitle('Remove from bucket'))
+    expect(ws.sent.some((m) => m.action === 'remove')).toBe(false)
+    fireEvent.click(screen.getByText('remove?'))
     expect(ws.last()).toEqual({ action: 'remove', key: 'SCRUM-1' })
+  })
+
+  it('✕ on a ticket with no round also arms, then removes', async () => {
+    const ws = await joinAndEnter('boss')
+    pushState(ws, state({ tickets: [ticket('SCRUM-3')] }))
+    fireEvent.click(screen.getByTitle('Remove from bucket'))
+    expect(ws.sent.some((m) => m.action === 'remove')).toBe(false)
+    fireEvent.click(screen.getByText('remove?'))
+    expect(ws.last()).toEqual({ action: 'remove', key: 'SCRUM-3' })
   })
 
   it('✕ on an open round needs the second tap before removing', async () => {

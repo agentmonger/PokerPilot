@@ -680,47 +680,35 @@ export default function Room({
                         </button>
                       )
                     )}
-                    {/* SM prunes the bucket — removing a ticket with an
-                        open round closes it (unestimated) first, and
-                        asks for a second tap before it does */}
+                    {/* SM prunes the bucket — every removal is a two-tap
+                        arm→confirm; an open round is closed (unestimated)
+                        first, so the confirm says so */}
                     {isSM &&
-                      (r && !r.closed ? (
-                        confirmRemove === t.key ? (
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              setConfirmRemove(null)
-                              send({ action: 'remove', key: t.key })
-                            }}
-                            className="rounded bg-rose-900 px-2 py-1 text-xs font-semibold text-rose-200"
-                          >
-                            close & remove?
-                          </button>
-                        ) : (
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              setConfirmRemove(t.key)
-                              // disarm itself — a stale confirm shouldn't
-                              // turn a later single tap into a removal
-                              setTimeout(
-                                () => setConfirmRemove(null),
-                                3000
-                              )
-                            }}
-                            title="Remove from bucket — closes its open round first"
-                            className="text-slate-500 hover:text-rose-300"
-                          >
-                            ✕
-                          </button>
-                        )
+                      (confirmRemove === t.key ? (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setConfirmRemove(null)
+                            send({ action: 'remove', key: t.key })
+                          }}
+                          className="rounded bg-rose-900 px-2 py-1 text-xs font-semibold text-rose-200"
+                        >
+                          {r && !r.closed ? 'close & remove?' : 'remove?'}
+                        </button>
                       ) : (
                         <button
                           onClick={(e) => {
                             e.stopPropagation()
-                            send({ action: 'remove', key: t.key })
+                            setConfirmRemove(t.key)
+                            // disarm itself — a stale confirm shouldn't
+                            // turn a later single tap into a removal
+                            setTimeout(() => setConfirmRemove(null), 3000)
                           }}
-                          title="Remove from bucket"
+                          title={
+                            r && !r.closed
+                              ? 'Remove from bucket — closes its open round first'
+                              : 'Remove from bucket'
+                          }
                           className="text-slate-500 hover:text-rose-300"
                         >
                           ✕
