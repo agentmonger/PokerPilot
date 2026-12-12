@@ -13,7 +13,7 @@ from typing import Optional
 
 import requests
 
-from app.models import Ticket, TicketStatus, TicketType
+from app.models import LinkedTicket, Ticket, TicketStatus, TicketType
 
 _TYPE_MAP = {t.value.lower(): t for t in TicketType}
 _STATUS_MAP = {s.value.lower(): s for s in TicketStatus}
@@ -101,7 +101,7 @@ class JiraRestClient:
     def _fields(self) -> str:
         fields = (
             "summary,description,issuetype,status,assignee,reporter,"
-            "labels,comment"
+            "labels,comment,issuelinks"
         )
         return f"{fields},{self._sp_field}" if self._sp_field else fields
 
@@ -115,6 +115,26 @@ class JiraRestClient:
             _adf_to_text(c.get("body")).strip()
             for c in (f.get("comment") or {}).get("comments") or []
         ]
+        links = []
+        for link in f.get("issuelinks") or []:
+            lt = link.get("type") or {}
+            # a link points outward XOR inward — the label flips with it
+            if other := link.get("outwardIssue"):
+                relation = lt.get("outward", "relates to")
+            else:
+                other = link.get("inwardIssue")
+                relation = lt.get("inward", "relates to")
+            if not other:
+                continue
+            of = other.get("fields") or {}
+            links.append(
+                LinkedTicket(
+                    relation=relation,
+                    key=other.get("key", ""),
+                    summary=of.get("summary") or "",
+                    status=(of.get("status") or {}).get("name", ""),
+                )
+            )
         return Ticket(
             key=issue["key"],
             summary=f.get("summary") or "",
@@ -128,6 +148,7 @@ class JiraRestClient:
             ),
             labels=f.get("labels") or [],
             comments=[c for c in comments if c],
+            links=links,
         )
 
     # ---------- JiraClient interface ----------

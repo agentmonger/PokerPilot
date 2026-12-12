@@ -58,6 +58,7 @@ const ticket = (key: string): Ticket => ({
   labels: [],
   sprint: null,
   comments: [],
+  links: [],
 })
 
 const round = (over: Partial<RoundState> = {}): RoundState => ({
@@ -292,6 +293,33 @@ describe('search + chat', () => {
 })
 
 describe('round browsing', () => {
+  it('peeking a ticket lists its linked issues', async () => {
+    const ws = await joinAndEnter('dev')
+    pushState(
+      ws,
+      state({
+        tickets: [
+          {
+            ...ticket('SCRUM-1'),
+            links: [
+              {
+                relation: 'is blocked by',
+                key: 'SCRUM-9',
+                summary: 'Auth service upgrade',
+                status: 'In Progress',
+              },
+            ],
+          },
+        ],
+      })
+    )
+    fireEvent.click(screen.getByText('SCRUM-1'))
+    expect(screen.getByText(/Linked issues \(1\)/)).toBeTruthy()
+    expect(screen.getByText('is blocked by')).toBeTruthy()
+    expect(screen.getByText('SCRUM-9')).toBeTruthy()
+    expect(screen.getByText('Auth service upgrade')).toBeTruthy()
+  })
+
   it('View log switches to the closed round and offers a way back', async () => {
     const ws = await joinAndEnter('dev')
     pushState(

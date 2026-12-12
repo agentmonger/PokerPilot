@@ -25,6 +25,15 @@ class TicketStatus(str, Enum):
     DONE = "Done"
 
 
+class LinkedTicket(BaseModel):
+    """An issue link — `relation` is the human direction as Jira phrases
+    it from this ticket's POV ("blocks", "is blocked by", "relates to")."""
+    relation: str
+    key: str
+    summary: str
+    status: str
+
+
 class Ticket(BaseModel):
     """Mirrors the Jira issue fields we care about."""
     key: str
@@ -38,6 +47,7 @@ class Ticket(BaseModel):
     labels: list[str] = Field(default_factory=list)
     sprint: Optional[str] = None
     comments: list[str] = Field(default_factory=list)
+    links: list[LinkedTicket] = Field(default_factory=list)
 
 
 class SessionPhase(str, Enum):

@@ -1,3 +1,11 @@
+export interface LinkedTicket {
+  // human direction from this ticket's POV, e.g. "blocks" / "is blocked by"
+  relation: string
+  key: string
+  summary: string
+  status: string
+}
+
 export interface Ticket {
   key: string
   summary: string
@@ -10,6 +18,7 @@ export interface Ticket {
   labels: string[]
   sprint: string | null
   comments: string[]
+  links: LinkedTicket[]
 }
 
 export type Phase =

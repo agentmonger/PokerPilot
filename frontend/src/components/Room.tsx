@@ -1163,6 +1163,34 @@ export default function Room({
               {peeked.reporter ? ` · Reporter: ${peeked.reporter}` : ''}
               {peeked.sprint ? ` · Sprint: ${peeked.sprint}` : ''}
             </p>
+            {peeked.links.length > 0 && (
+              <div>
+                <p className="mb-1 text-xs font-medium text-slate-400">
+                  Linked issues ({peeked.links.length})
+                </p>
+                <ul className="space-y-1.5">
+                  {peeked.links.map((l) => (
+                    <li
+                      key={`${l.relation}-${l.key}`}
+                      className="flex items-center gap-2 rounded-lg bg-slate-800/70 p-2 text-xs"
+                    >
+                      <span className="shrink-0 rounded bg-slate-700 px-1.5 py-0.5 text-slate-400">
+                        {l.relation}
+                      </span>
+                      <span className="font-mono text-indigo-400">
+                        {l.key}
+                      </span>
+                      <span className="truncate text-slate-300">
+                        {l.summary}
+                      </span>
+                      <span className="ml-auto shrink-0 text-slate-500">
+                        {l.status}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             {peeked.comments.length > 0 && (
               <div>
                 <p className="mb-1 text-xs font-medium text-slate-400">
