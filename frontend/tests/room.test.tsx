@@ -1,0 +1,302 @@
+// @vitest-environment jsdom
+// UI↔protocol wiring tests — render Room against a mock WebSocket and
+// assert every control emits the action the backend expects. These are
+// the tests that catch a fat-fingered action name or a missing guard
+// in Room.tsx; the backend suite covers what the actions then DO.
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import Room from '../src/components/Room'
+import type { RoundState, SessionState, Ticket } from '../src/types'
+
+// jsdom lacks these — the component touches them on unmount / effects
+vi.stubGlobal('speechSynthesis', { cancel: vi.fn(), speak: vi.fn() })
+Element.prototype.scrollTo = () => {}
+vi.mock('../src/api', () => ({ getTicket: vi.fn(async () => null) }))
+
+class MockWS {
+  static instances: MockWS[] = []
+  static OPEN = 1
+  sent: Record<string, unknown>[] = []
+  readyState = 1
+  onopen: (() => void) | null = null
+  onmessage: ((e: { data: string }) => void) | null = null
+  onclose: ((e: { code: number }) => void) | null = null
+  onerror: (() => void) | null = null
+
+  constructor(public url: string) {
+    MockWS.instances.push(this)
+    queueMicrotask(() => this.onopen?.())
+  }
+  send(data: string) {
+    this.sent.push(JSON.parse(data))
+  }
+  close() {}
+  receive(msg: object) {
+    this.onmessage?.({ data: JSON.stringify(msg) })
+  }
+  last() {
+    return this.sent.at(-1)
+  }
+}
+vi.stubGlobal('WebSocket', MockWS)
+
+const ticket = (key: string): Ticket => ({
+  key,
+  summary: `${key} summary`,
+  description: '',
+  type: 'Story',
+  status: 'To Do',
+  assignee: null,
+  reporter: null,
+  story_points: null,
+  labels: [],
+  sprint: null,
+  comments: [],
+})
+
+const round = (over: Partial<RoundState> = {}): RoundState => ({
+  ticket_key: 'SCRUM-1',
+  phase: 'voting',
+  votes: {},
+  discussion_notes: [],
+  proposed_points: null,
+  agent_log: [],
+  committed: false,
+  closed: false,
+  ...over,
+})
+
+const state = (over: Partial<SessionState> = {}): SessionState => ({
+  session_id: 'abc',
+  participants: [
+    { name: 'boss', is_scrum_master: true },
+    { name: 'dev', is_scrum_master: false },
+  ],
+  tickets: [],
+  last_query: '',
+  active_ticket: null,
+  rounds: {},
+  agent_log: [],
+  delegate_offer: null,
+  pending: [],
+  ...over,
+})
+
+/** Render + join as `name`, return the mock socket. */
+async function enter(name: string, { creator = false } = {}) {
+  if (creator) sessionStorage.setItem('scrumai.creator.abc', '1')
+  render(<Room sessionId="abc" onLeave={() => {}} />)
+  const ws = MockWS.instances.at(-1)!
+  await act(async () => {}) // flush ws.onopen microtask
+  fireEvent.change(screen.getByPlaceholderText('Your name'), {
+    target: { value: name },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Join' }))
+  return ws
+}
+
+async function joinAndEnter(name: string, opts = {}) {
+  const ws = await enter(name, opts)
+  act(() => ws.receive({ event: 'joined', message: name }))
+  return ws
+}
+
+function pushState(ws: MockWS, s: SessionState) {
+  act(() => ws.receive({ event: 'state', state: s }))
+}
+
+beforeEach(() => {
+  MockWS.instances = []
+  sessionStorage.clear()
+})
+// vitest without globals:true doesn't auto-cleanup — unmount each render
+afterEach(cleanup)
+
+describe('join flow', () => {
+  it('Join sends a join action with name + uid, flag off for link-joiners', async () => {
+    const ws = await enter('dev')
+    expect(ws.last()).toMatchObject({
+      action: 'join',
+      name: 'dev',
+      is_scrum_master: false,
+    })
+    expect(ws.last()!.uid).toBeTruthy()
+    expect(
+      screen.getByText(/Waiting for the Scrum Master/)
+    ).toBeTruthy()
+  })
+
+  it('creator joins with the SM flag on', async () => {
+    const ws = await enter('boss', { creator: true })
+    expect(ws.last()).toMatchObject({
+      action: 'join',
+      is_scrum_master: true,
+    })
+  })
+
+  it('a joined event enters the room', async () => {
+    const ws = await joinAndEnter('dev')
+    pushState(ws, state())
+    expect(screen.getByText(/Participants \(2\)/)).toBeTruthy()
+  })
+})
+
+describe('SM controls', () => {
+  it('Accept on a pending join sends approve_join', async () => {
+    const ws = await joinAndEnter('boss')
+    pushState(ws, state({ pending: ['dev'] }))
+    fireEvent.click(screen.getByRole('button', { name: 'Accept' }))
+    expect(ws.last()).toEqual({ action: 'approve_join', name: 'dev' })
+  })
+
+  it('Decline sends deny_join', async () => {
+    const ws = await joinAndEnter('boss')
+    pushState(ws, state({ pending: ['dev'] }))
+    fireEvent.click(screen.getByRole('button', { name: 'Decline' }))
+    expect(ws.last()).toEqual({ action: 'deny_join', name: 'dev' })
+  })
+
+  it('Estimate sends pick for that ticket', async () => {
+    const ws = await joinAndEnter('boss')
+    pushState(ws, state({ tickets: [ticket('SCRUM-1')] }))
+    fireEvent.click(screen.getByRole('button', { name: 'Estimate' }))
+    expect(ws.last()).toEqual({ action: 'pick', key: 'SCRUM-1' })
+  })
+
+  it('✕ on a closed ticket removes in one tap', async () => {
+    const ws = await joinAndEnter('boss')
+    pushState(
+      ws,
+      state({
+        tickets: [ticket('SCRUM-1')],
+        rounds: { 'SCRUM-1': round({ closed: true }) },
+      })
+    )
+    fireEvent.click(screen.getByTitle('Remove from bucket'))
+    expect(ws.last()).toEqual({ action: 'remove', key: 'SCRUM-1' })
+  })
+
+  it('✕ on an open round needs the second tap before removing', async () => {
+    const ws = await joinAndEnter('boss')
+    pushState(
+      ws,
+      state({
+        tickets: [ticket('SCRUM-1')],
+        rounds: { 'SCRUM-1': round() },
+      })
+    )
+    fireEvent.click(
+      screen.getByTitle('Remove from bucket — closes its open round first')
+    )
+    // armed, not sent — first tap only morphs the button
+    expect(ws.sent.some((m) => m.action === 'remove')).toBe(false)
+    fireEvent.click(screen.getByText('close & remove?'))
+    expect(ws.last()).toEqual({ action: 'remove', key: 'SCRUM-1' })
+  })
+
+  it('→SM chip sends delegate', async () => {
+    const ws = await joinAndEnter('boss')
+    pushState(ws, state())
+    fireEvent.click(screen.getByTitle('Hand dev the Scrum Master role'))
+    expect(ws.last()).toEqual({ action: 'delegate', name: 'dev' })
+  })
+
+  it('✕ chip sends kick', async () => {
+    const ws = await joinAndEnter('boss')
+    pushState(ws, state())
+    fireEvent.click(screen.getByTitle('Remove dev from the session'))
+    expect(ws.last()).toEqual({ action: 'kick', name: 'dev' })
+  })
+})
+
+describe('voter flow', () => {
+  it('clicking a card sends that vote', async () => {
+    const ws = await joinAndEnter('dev')
+    pushState(
+      ws,
+      state({
+        tickets: [ticket('SCRUM-1')],
+        rounds: { 'SCRUM-1': round() },
+        active_ticket: 'SCRUM-1',
+      })
+    )
+    fireEvent.click(screen.getByRole('button', { name: '5' }))
+    expect(ws.last()).toEqual({ action: 'vote', value: 5 })
+  })
+
+  it('voters see no search box, SM controls or card-skip UI', async () => {
+    const ws = await joinAndEnter('dev')
+    pushState(ws, state())
+    expect(screen.queryByRole('button', { name: 'Search' })).toBeNull()
+    expect(screen.queryByTitle('Hand dev the Scrum Master role')).toBeNull()
+  })
+
+  it('Take the role sends claim_sm when the roster is leaderless', async () => {
+    const ws = await joinAndEnter('dev')
+    pushState(
+      ws,
+      state({ participants: [{ name: 'dev', is_scrum_master: false }] })
+    )
+    fireEvent.click(screen.getByRole('button', { name: /Take the role/i }))
+    expect(ws.last()).toEqual({ action: 'claim_sm' })
+  })
+})
+
+describe('search + chat', () => {
+  it('Enter on English sends ask:true, on JQL sends ask:false', async () => {
+    const ws = await joinAndEnter('boss')
+    pushState(ws, state())
+    const input = screen.getByPlaceholderText(/Plain English or JQL/)
+    fireEvent.change(input, { target: { value: 'get all open tickets' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(ws.last()).toEqual({
+      action: 'search',
+      text: 'get all open tickets',
+      ask: true,
+    })
+    fireEvent.change(input, { target: { value: 'status = "To Do"' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(ws.last()).toEqual({
+      action: 'search',
+      text: 'status = "To Do"',
+      ask: false,
+    })
+  })
+
+  it('chat Enter sends the text and clears the box', async () => {
+    const ws = await joinAndEnter('dev')
+    pushState(ws, state())
+    const input = screen.getByPlaceholderText('Chat as dev')
+    fireEvent.change(input, { target: { value: 'looks big to me' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(ws.last()).toMatchObject({ action: 'chat', text: 'looks big to me' })
+    expect((input as HTMLInputElement).value).toBe('')
+  })
+})
+
+describe('round browsing', () => {
+  it('View log switches to the closed round and offers a way back', async () => {
+    const ws = await joinAndEnter('dev')
+    pushState(
+      ws,
+      state({
+        tickets: [ticket('SCRUM-1'), ticket('SCRUM-2')],
+        rounds: {
+          'SCRUM-1': round(),
+          'SCRUM-2': round({ ticket_key: 'SCRUM-2', closed: true }),
+        },
+        active_ticket: 'SCRUM-1',
+      })
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'View log' }))
+    expect(screen.getByText(/Viewing SCRUM-2/)).toBeTruthy()
+    fireEvent.click(screen.getByText('Back to active round →'))
+    expect(screen.queryByText(/Viewing SCRUM-2/)).toBeNull()
+  })
+})
