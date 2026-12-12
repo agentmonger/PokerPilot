@@ -58,6 +58,15 @@ export default function Room({
   const [commentDraft, setCommentDraft] = useState('')
   const [commentDraftKey, setCommentDraftKey] = useState('')
   const [changeDrafts, setChangeDrafts] = useState<Record<string, string>>({})
+  const [droppedIds, setDroppedIds] = useState<string[]>([])
+  const [analyzing, setAnalyzing] = useState(false)
+  const [applyResult, setApplyResult] = useState<string | null>(null)
+  // the idle cue needs a clock — 5s ticks re-evaluate "ready for review"
+  const [nowTick, setNowTick] = useState(Date.now())
+  useEffect(() => {
+    const i = setInterval(() => setNowTick(Date.now()), 5000)
+    return () => clearInterval(i)
+  }, [])
   const wsRef = useRef<WebSocket | null>(null)
   // identity captured at join — replayed on reconnect so a dropped
   // socket rejoins the session instead of landing back on Join.
@@ -139,6 +148,14 @@ export default function Room({
         if (msg.event === 'whisper' && msg.message) {
           setWhispers((w) => [...w, msg.message!])
         }
+        // review extraction finished — the modal leaves "analyzing"
+        if (msg.event === 'reviewed') {
+          setAnalyzing(false)
+        }
+        // batch submit came back — show the result inside the modal
+        if (msg.event === 'changes_applied' && msg.message) {
+          setApplyResult(msg.message)
+        }
         if (msg.state) {
           setState(msg.state)
           setAsking(false)
@@ -205,6 +222,13 @@ export default function Room({
     (activeKey && state?.rounds[activeKey]) ||
     null
   const roundIsActive = !!activeKey && activeKey === round?.ticket_key
+  // "ready for review": discussion had real messages AND went quiet —
+  // tells the SM they can review instead of asking "are you done?"
+  const readyForReview =
+    round?.phase === 'refining' &&
+    round.last_chat_at != null &&
+    nowTick - round.last_chat_at * 1000 >
+      (round.idle_review_sec ?? 45) * 1000
   const peeked = peek
     ? state?.tickets.find((t) => t.key === peek)
     : undefined
@@ -491,6 +515,9 @@ export default function Room({
                       : ''
                   )
                   setChangeDrafts({})
+                  setDroppedIds([])
+                  setAnalyzing(false)
+                  setApplyResult(null)
                   setReviewOpen(true)
                 }}
                 className="rounded-md border border-amber-700 px-2 py-0.5 text-xs text-amber-300 hover:bg-amber-900/50"
@@ -498,38 +525,15 @@ export default function Room({
                 Review &amp; edit
               </button>
             </div>
-            <ul className="space-y-2">
+            <ul className="space-y-1">
               {(state?.proposed_changes ?? []).map((c) => (
-                <li key={c.id} className="rounded-lg bg-slate-900/60 p-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-xs text-indigo-400">
-                      {c.ticket_key} · {c.field}
-                    </span>
-                    <span className="flex shrink-0 gap-2">
-                      <button
-                        onClick={() =>
-                          send({ action: 'approve_change', key: c.id })
-                        }
-                        className="rounded-md bg-emerald-600 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-500"
-                      >
-                        Apply
-                      </button>
-                      <button
-                        onClick={() =>
-                          send({ action: 'reject_change', key: c.id })
-                        }
-                        className="rounded-md bg-slate-700 px-3 py-1 text-xs font-semibold hover:bg-slate-600"
-                      >
-                        Reject
-                      </button>
-                    </span>
-                  </div>
+                <li key={c.id} className="text-xs text-slate-300">
+                  <span className="font-mono text-indigo-400">
+                    {c.ticket_key} · {c.field}
+                  </span>
                   {c.reason && (
-                    <p className="mt-1 text-xs text-slate-500">{c.reason}</p>
+                    <span className="text-slate-500"> — {c.reason}</span>
                   )}
-                  <p className="mt-1 whitespace-pre-wrap text-xs text-slate-300">
-                    {c.value}
-                  </p>
                 </li>
               ))}
             </ul>
@@ -756,7 +760,7 @@ export default function Room({
                           disabled={isActive}
                           className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold hover:bg-indigo-500 disabled:opacity-40"
                         >
-                          {isActive ? 'Active' : 'Estimate'}
+                          {isActive ? 'Active' : 'Discuss'}
                         </button>
                       )
                     )}
@@ -832,6 +836,49 @@ export default function Room({
                   <p className="mt-2 whitespace-pre-wrap text-sm text-slate-400">
                     {ticket.description}
                   </p>
+                )}
+              </div>
+            )}
+
+            {/* refining — discuss first; the SM reviews field edits and
+                opens cards when the talk is done */}
+            {roundIsActive && round.phase === 'refining' && (
+              <div className="space-y-2">
+                <p className="text-sm text-slate-400">
+                  Discussing this ticket — field-change requests are
+                  captured for review; cards open when the Scrum Master
+                  starts estimating.
+                </p>
+                {isSM && (
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button
+                      onClick={() => {
+                        setCommentDraft(round.proposed_comment ?? '')
+                        setCommentDraftKey('')
+                        setChangeDrafts({})
+                        setDroppedIds([])
+                        setApplyResult(null)
+                        setAnalyzing(true)
+                        setReviewOpen(true)
+                        send({ action: 'review' })
+                      }}
+                      className={`rounded-lg px-4 py-2 text-sm font-semibold ${
+                        readyForReview
+                          ? 'animate-pulse bg-amber-600 text-white hover:bg-amber-500'
+                          : 'bg-amber-700/60 text-amber-100 hover:bg-amber-600'
+                      }`}
+                    >
+                      {readyForReview
+                        ? 'Ready for review'
+                        : 'Review changes'}
+                    </button>
+                    <button
+                      onClick={() => send({ action: 'estimate' })}
+                      className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold hover:bg-indigo-500"
+                    >
+                      Start estimating →
+                    </button>
+                  </div>
                 )}
               </div>
             )}
@@ -916,6 +963,9 @@ export default function Room({
                           `${round.ticket_key}:${round.proposed_comment ?? ''}`
                         )
                         setChangeDrafts({})
+                        setDroppedIds([])
+                        setAnalyzing(false)
+                        setApplyResult(null)
                         setReviewOpen(true)
                       }}
                       className="w-full rounded-lg border border-emerald-900/60 bg-emerald-950/30 px-3 py-2 text-left text-xs text-slate-300 hover:border-emerald-700"
@@ -1368,7 +1418,7 @@ export default function Room({
                 ✕
               </button>
             </div>
-            {round && (
+            {round && round.phase === 'proposed' && (
               <>
                 <div className="text-xs text-slate-400">
                   <span className="font-mono text-indigo-400">
@@ -1390,66 +1440,91 @@ export default function Room({
                 </div>
               </>
             )}
-            {(state?.proposed_changes ?? []).length > 0 && (
+            {analyzing ? (
+              <p className="text-xs text-amber-300">
+                Analyzing the discussion…
+              </p>
+            ) : (
+              (state?.proposed_changes ?? []).filter(
+                (c) => !droppedIds.includes(c.id)
+              ).length === 0 && !applyResult && (
+                <p className="text-xs text-slate-500">
+                  No field changes detected in the discussion.
+                </p>
+              )
+            )}
+            {(state?.proposed_changes ?? [])
+              .filter((c) => !droppedIds.includes(c.id))
+              .length > 0 && (
               <div className="space-y-2">
                 <p className="text-xs font-medium text-amber-300">
-                  Field changes — edit, then apply or reject each
+                  Field changes — edit freely, ✕ drops a row
                 </p>
-                {(state?.proposed_changes ?? []).map((c) => (
-                  <div
-                    key={c.id}
-                    className="rounded-lg bg-slate-800/70 p-2"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-xs text-indigo-400">
-                        {c.ticket_key} · {c.field}
-                      </span>
-                      <span className="flex shrink-0 gap-2">
+                {(state?.proposed_changes ?? [])
+                  .filter((c) => !droppedIds.includes(c.id))
+                  .map((c) => (
+                    <div
+                      key={c.id}
+                      className="rounded-lg bg-slate-800/70 p-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-xs text-indigo-400">
+                          {c.ticket_key} · {c.field}
+                        </span>
                         <button
                           onClick={() =>
-                            send({
-                              action: 'approve_change',
-                              key: c.id,
-                              text:
-                                (changeDrafts[c.id] ?? c.value).trim() ||
-                                undefined,
-                            })
+                            setDroppedIds([...droppedIds, c.id])
                           }
-                          className="rounded-md bg-emerald-600 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-500"
+                          title="Drop this change"
+                          className="text-slate-500 hover:text-red-400"
                         >
-                          Apply
+                          ✕
                         </button>
-                        <button
-                          onClick={() =>
-                            send({ action: 'reject_change', key: c.id })
-                          }
-                          className="rounded-md bg-slate-700 px-3 py-1 text-xs font-semibold hover:bg-slate-600"
-                        >
-                          Reject
-                        </button>
-                      </span>
+                      </div>
+                      {c.reason && (
+                        <p className="mt-1 text-xs text-slate-500">
+                          {c.reason}
+                        </p>
+                      )}
+                      <textarea
+                        value={changeDrafts[c.id] ?? c.value}
+                        onChange={(e) =>
+                          setChangeDrafts({
+                            ...changeDrafts,
+                            [c.id]: e.target.value,
+                          })
+                        }
+                        rows={2}
+                        className="mt-1 w-full rounded-md border border-slate-700 bg-slate-900 p-1.5 text-xs text-slate-200 focus:border-amber-600 focus:outline-none"
+                      />
                     </div>
-                    {c.reason && (
-                      <p className="mt-1 text-xs text-slate-500">
-                        {c.reason}
-                      </p>
-                    )}
-                    <textarea
-                      value={changeDrafts[c.id] ?? c.value}
-                      onChange={(e) =>
-                        setChangeDrafts({
-                          ...changeDrafts,
-                          [c.id]: e.target.value,
-                        })
-                      }
-                      rows={2}
-                      className="mt-1 w-full rounded-md border border-slate-700 bg-slate-900 p-1.5 text-xs text-slate-200 focus:border-amber-600 focus:outline-none"
-                    />
-                  </div>
-                ))}
+                  ))}
+                <button
+                  onClick={() => {
+                    const values: Record<string, string> = {}
+                    for (const c of state?.proposed_changes ?? []) {
+                      if (droppedIds.includes(c.id)) continue
+                      const v = (changeDrafts[c.id] ?? c.value).trim()
+                      if (v) values[c.id] = v
+                    }
+                    send({
+                      action: 'submit_changes',
+                      values,
+                      dropped: droppedIds,
+                    })
+                  }}
+                  className="w-full rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-500"
+                >
+                  Submit changes
+                </button>
               </div>
             )}
-            {round && (
+            {applyResult && (
+              <p className="rounded-lg bg-emerald-950/50 px-3 py-2 text-xs text-emerald-300">
+                {applyResult}
+              </p>
+            )}
+            {round && round.phase === 'proposed' && (
               <p className="text-xs text-slate-500">
                 Close this and use Approve {round.proposed_points} SP
                 below — your edited comment posts with it.

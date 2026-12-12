@@ -62,7 +62,10 @@ details. Pick a ticket to open its estimation round; hop between tickets
 freely (open rounds pause and resume), close or reopen rounds, and the
 session keeps a running summary of everything covered. Chat publicly, or
 tick **private** (or `/pm …`) for a 1:1 channel with the facilitator
-that nobody else sees.
+that nobody else sees. Field-fix requests made in chat ("change the
+title to …", "the description should also say …") are captured
+automatically — the SM reviews them once in a batch modal before they
+post to Jira, never one popup per request.
 
 ## Configuration
 
@@ -76,13 +79,21 @@ All knobs live in `.env` files — no code edits needed:
 
 ## Flow
 
-`session → pick ticket → round: voting → revealed → proposed → committed → close → next ticket`
+`session → pick ticket → round: refining → voting → revealed → proposed → committed → close → next ticket`
 
 1. SM creates a session and searches Jira inside it (preset / JQL /
    natural language via Ask AI) — results broadcast to everyone
-2. SM picks a ticket — its round opens and the agent presents it
-3. Team votes Fibonacci cards over WebSocket
-4. Agent reveals votes, weighs spread + discussion, proposes via tools
-5. SM approves (or adjusts) → `story_points` + a comment are written to
+2. SM picks a ticket (**Discuss**) — the round opens in *refining*: the
+   agent presents it and the team talks, cards stay hidden so nobody
+   anchors. After ~45s of quiet (env-tunable `IDLE_REVIEW_SEC`) the SM's
+   review button pulses "Ready for review"
+3. **Review changes** — one LLM pass over the whole discussion extracts
+   every requested field edit (summary/description/labels); the SM
+   edits or drops each row in one modal, and **Submit changes** runs a
+   single polish pass then writes them all to Jira
+4. **Start estimating →** — cards appear and the team votes Fibonacci
+   over WebSocket
+5. Agent reveals votes, weighs spread + discussion, proposes via tools
+6. SM approves (or adjusts) → `story_points` + a comment are written to
    the Jira issue via `JiraRestClient`; SM closes the round and picks
    the next ticket

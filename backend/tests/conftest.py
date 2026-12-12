@@ -126,6 +126,15 @@ def fake_agent(monkeypatch):
         }
 
     monkeypatch.setattr(ws_mod, "agent_step", _step)
+    # field-edit extraction hits the LLM — stub to "nothing found";
+    # tests queue changes through meeting._queue_changes directly
+    monkeypatch.setattr(
+        ws_mod, "extract_ticket_changes", lambda *a, **k: []
+    )
+    # the pre-submit polish pass hits the LLM — stub to identity
+    monkeypatch.setattr(
+        ws_mod, "polish_field_updates", lambda key, values: values
+    )
 
 
 @pytest.fixture
@@ -175,9 +184,11 @@ def participant(meeting: Meeting, name: str):
 async def setup_round(
     meeting: Meeting, sm_ws: FakeWS, key: str = "SCRUM-1"
 ):
-    """Search the bucket, pick a ticket, return the open round."""
+    """Search the bucket, discuss a ticket, open voting on it."""
     await meeting.handle(sm_ws, msg("search", text="project = SCRUM"))
     await meeting.handle(sm_ws, msg("pick", key=key))
+    # pick opens REFINING (discussion) — estimate moves to VOTING
+    await meeting.handle(sm_ws, msg("estimate"))
     rnd = meeting._rounds[key]
     assert rnd.state.phase == SessionPhase.VOTING
     return rnd

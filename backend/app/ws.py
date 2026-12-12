@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import time
 import uuid
 from typing import Optional
 
@@ -19,7 +20,11 @@ from fastapi import WebSocket
 from langchain_core.messages import HumanMessage
 
 from app.agent import agent_step
-from app.agent.graph import AgentState
+from app.agent.graph import (
+    AgentState,
+    extract_ticket_changes,
+    polish_field_updates,
+)
 from app.jira import JiraClient
 from app.models import (
     ClientMessage,
@@ -102,7 +107,6 @@ class _AgentMemory:
         self._agent["proposed_points"] = None
         self._agent["proposed_comment"] = None
         self._agent["whispers"] = []
-        self._agent["suggested_changes"] = []
         self._agent["messages"] = [
             *self._agent.get("messages", []),
             # phase context keeps the agent grounded — without it the
@@ -203,10 +207,15 @@ class Round:
         self._store = store
         self._meeting = meeting
         self._mem = _AgentMemory(ticket, store, meeting._whisper)
+        # raw chat collected during this round — the field-edit
+        # extractor reads the WHOLE discussion at the review moment
+        # instead of the agent guessing per message
+        self._chat_log: list[str] = []
+        self._chat_extracted = 0
 
     async def _agent_turn(self, text: str) -> dict:
         result = await self._mem.turn(
-            text,
+            self._meeting._pending_changes_text(self.ticket.key) + text,
             votes=self.state.votes,
             notes=self.state.discussion_notes,
             participants=self._meeting.state.participants,
@@ -216,7 +225,6 @@ class Round:
         self.state.discussion_notes = result.get(
             "discussion_notes", self.state.discussion_notes
         )
-        self._meeting._ingest_changes(result)
         return result
 
     async def push_agent(self, text: str | None) -> None:
@@ -272,29 +280,83 @@ class Meeting:
         # lobby-scope facilitator memory — answers questions before any
         # round opens ("what can I do here?"), separate from each round's
         self._mem = _AgentMemory(None, store, self._whisper)
+        # (ticket_key, field) pairs the SM already applied or rejected —
+        # extraction re-runs must not resurrect a decided card
+        self._settled_changes: set[tuple] = set()
 
     async def _agent_turn(self, text: str) -> dict:
-        result = await self._mem.turn(
+        return await self._mem.turn(
             f"{self._snapshot()}\n{text}",
             participants=self.state.participants,
             phase="meeting",
         )
-        self._ingest_changes(result)
-        return result
 
-    def _ingest_changes(self, result: dict) -> None:
-        """Move agent-proposed ticket edits into the session queue —
-        state.proposed_changes is the single source of truth; the agent
-        only queues, the SM decides."""
-        incoming = result.get("suggested_changes") or []
-        if not incoming:
-            return
+    def _queue_changes(self, changes: list) -> None:
+        """Move extracted ticket edits into the session queue —
+        state.proposed_changes is the single source of truth; the
+        extractor only queues, the SM decides. One pending card per
+        ticket+field: a re-run replaces the value with the newest
+        merged text instead of piling up duplicate cards."""
         have = {c.id for c in self.state.proposed_changes}
-        for c in incoming:
+        for c in changes:
             ch = c if isinstance(c, TicketChange) else TicketChange(**c)
-            if ch.id not in have:
+            if ch.id in have:
+                continue
+            # applied or rejected is settled — a later extraction pass
+            # must not resurrect a card the SM already decided on
+            if (ch.ticket_key, ch.field) in self._settled_changes:
+                continue
+            existing = next(
+                (
+                    c2
+                    for c2 in self.state.proposed_changes
+                    if c2.ticket_key == ch.ticket_key
+                    and c2.field == ch.field
+                ),
+                None,
+            )
+            if existing is not None:
+                existing.value = ch.value
+                existing.reason = ch.reason
+            else:
                 self.state.proposed_changes.append(ch)
                 have.add(ch.id)
+
+    async def _extract_changes(self, rnd: Round) -> None:
+        """One-shot field-edit extraction over the round's collected
+        chat — runs at review moments (propose/approve), only when new
+        chat arrived since the last pass."""
+        if len(rnd._chat_log) == rnd._chat_extracted:
+            return
+        try:
+            changes = await asyncio.to_thread(
+                extract_ticket_changes, rnd._chat_log, rnd.ticket
+            )
+        except Exception:
+            import traceback
+
+            traceback.print_exc()
+            return
+        rnd._chat_extracted = len(rnd._chat_log)
+        if changes:
+            self._queue_changes(changes)
+            await self.push_state()
+
+    def _pending_changes_text(self, ticket_key: str) -> str:
+        """Queued edits waiting on SM review — the agent reads this so a
+        follow-up request merges with what's already queued instead of
+        being treated as a duplicate or a blind overwrite."""
+        pending = [
+            c
+            for c in self.state.proposed_changes
+            if c.ticket_key == ticket_key
+        ]
+        if not pending:
+            return ""
+        listed = "; ".join(
+            f"{c.field} -> '{c.value[:80]}'" for c in pending
+        )
+        return f"(queued edits pending SM review: {listed})\n"
 
     def _snapshot(self) -> str:
         """Ground-truth session state for the lobby agent — without it
@@ -454,6 +516,9 @@ class Meeting:
                 "deny_join": self._deny_join,
                 "approve_change": self._approve_change,
                 "reject_change": self._reject_change,
+                "estimate": self._estimate,
+                "review": self._review,
+                "submit_changes": self._submit_changes,
             }.get(msg.action)
             if handler is None:
                 await ws.send_text(
@@ -659,6 +724,7 @@ class Meeting:
         self.state.proposed_changes = [
             c for c in self.state.proposed_changes if c.id != ch.id
         ]
+        self._settled_changes.add((ch.ticket_key, ch.field))
         # msg.text = the SM's edited value from the review modal —
         # the reviewed text is what gets written, not the agent's draft
         value = (msg.text or "").strip() or ch.value
@@ -721,6 +787,7 @@ class Meeting:
         self.state.proposed_changes = [
             c for c in self.state.proposed_changes if c.id != ch.id
         ]
+        self._settled_changes.add((ch.ticket_key, ch.field))
         await self._line(
             f"{name} rejected the {ch.field} update on {ch.ticket_key}."
         )
@@ -1042,6 +1109,9 @@ class Meeting:
                 )
                 return
             target = Round(ticket, self._store, self)
+            target.state.idle_review_sec = _env_float(
+                "IDLE_REVIEW_SEC", 45.0
+            )
             self._rounds[key] = target
             self.state.rounds[key] = target.state
         self.state.active_ticket = key
@@ -1051,8 +1121,9 @@ class Meeting:
             "The Scrum Master switched back to this ticket — recap "
             "where the round stands in one line."
             if target.state.agent_log
-            else f"The Scrum Master selected {key}. Present the ticket "
-            "and ask the team for votes."
+            else f"The Scrum Master opened {key} for discussion. "
+            "Present the ticket and invite the team to discuss it — "
+            "voting starts later, when the Scrum Master is ready."
         )
         await target.push_agent(result["discussion"])
 
@@ -1161,6 +1232,9 @@ class Meeting:
             return
         # msg.text = the SM's finalized comment from the review modal —
         # told verbatim so commit_estimate posts exactly what was signed
+        # catch field-edit requests that arrived after the proposal —
+        # no-op when the chat log hasn't grown since the last pass
+        await self._extract_changes(rnd)
         edited_comment = (msg.text or "").strip()
         comment_note = (
             f' The Scrum Master finalized the ticket comment — post it '
@@ -1208,6 +1282,7 @@ class Meeting:
                 ).model_dump_json()
             )
             return
+        await self._extract_changes(rnd)
         edited_comment = (msg.text or "").strip()
         comment_note = (
             f' The Scrum Master finalized the ticket comment — post it '
@@ -1249,12 +1324,186 @@ class Meeting:
                 ).model_dump_json()
             )
             return
+        # pull field edits out of the whole discussion first — the
+        # review moment is where they surface, not per chat message
+        await self._extract_changes(rnd)
         result = await rnd._agent_turn(
             "The Scrum Master requests your proposal now. Weigh the "
             "votes and the discussion, then call propose."
         )
         rnd._apply_result(result)
         await rnd.push_agent(result["discussion"])
+
+    async def _estimate(self, ws: WebSocket, msg: ClientMessage) -> None:
+        """REFINING → VOTING: discussion is done, open the cards."""
+        name = self._connections.get(ws, "")
+        rnd = self._round()
+        if rnd is None or rnd.state.phase != SessionPhase.REFINING:
+            return
+        if not self._is_sm(name):
+            await ws.send_text(
+                ServerMessage(
+                    event="error",
+                    message="Only the Scrum Master starts the estimate.",
+                ).model_dump_json()
+            )
+            return
+        rnd.state.phase = SessionPhase.VOTING
+        await self.push_state()
+        result = await rnd._agent_turn(
+            "The Scrum Master opened voting — invite everyone to pick a "
+            "card or type a number now."
+        )
+        await rnd.push_agent(result["discussion"])
+
+    async def _review(self, ws: WebSocket, msg: ClientMessage) -> None:
+        """SM asks for the field-edit extraction over the collected
+        discussion — answers the 'are we done talking?' question."""
+        name = self._connections.get(ws, "")
+        rnd = self._round()
+        if rnd is None or rnd.state.closed:
+            return
+        if not self._is_sm(name):
+            await ws.send_text(
+                ServerMessage(
+                    event="error",
+                    message="Only the Scrum Master reviews changes.",
+                ).model_dump_json()
+            )
+            return
+        before = len(self.state.proposed_changes)
+        await self._extract_changes(rnd)
+        await ws.send_text(
+            ServerMessage(
+                event="reviewed",
+                message=str(
+                    len(self.state.proposed_changes) - before
+                ),
+                state=self.state,
+            ).model_dump_json()
+        )
+
+    async def _submit_changes(self, ws: WebSocket, msg: ClientMessage) -> None:
+        """SM submits the reviewed field edits in one shot — the agent
+        polishes each kept value once, then all writes land in Jira."""
+        name = self._connections.get(ws, "")
+        if not self._is_sm(name):
+            await ws.send_text(
+                ServerMessage(
+                    event="error",
+                    message="Only the Scrum Master submits changes.",
+                ).model_dump_json()
+            )
+            return
+        queue = {c.id: c for c in self.state.proposed_changes}
+        dropped_keys: list[str] = []
+        for cid in set(msg.dropped or []):
+            ch = queue.pop(cid, None)
+            if ch is not None:
+                self._settled_changes.add((ch.ticket_key, ch.field))
+                dropped_keys.append(ch.ticket_key)
+        kept: dict[str, TicketChange] = {}
+        for cid, value in (msg.values or {}).items():
+            ch = queue.pop(cid, None)
+            if ch is None:
+                continue
+            edited = (value or "").strip()
+            if edited:
+                ch = ch.model_copy(update={"value": edited})
+            kept[cid] = ch
+        if not kept and not dropped_keys:
+            return
+        applied, failed = [], []
+        if kept:
+            # polish all kept values for a ticket in ONE pass — the SM's
+            # wording gets cleaned without paying a call per field
+            by_ticket: dict[str, dict[str, str]] = {}
+            for ch in kept.values():
+                by_ticket.setdefault(ch.ticket_key, {})[
+                    ch.field
+                ] = ch.value
+            polished: dict[str, dict[str, str]] = {}
+            for key, values in by_ticket.items():
+                try:
+                    polished[key] = await asyncio.to_thread(
+                        polish_field_updates, key, values
+                    )
+                except Exception:
+                    polished[key] = values  # never block on a cleanup
+            for ch in kept.values():
+                final = polished.get(ch.ticket_key, {}).get(
+                    ch.field, ch.value
+                )
+                self._settled_changes.add((ch.ticket_key, ch.field))
+                ok = await asyncio.to_thread(
+                    self._store.update_field,
+                    ch.ticket_key,
+                    ch.field,
+                    final,
+                )
+                (applied if ok else failed).append(ch.field)
+                if ok:
+                    for t in (
+                        [
+                            t
+                            for t in self.state.tickets
+                            if t.key == ch.ticket_key
+                        ]
+                        + [
+                            r.ticket
+                            for r in self._rounds.values()
+                            if r.ticket.key == ch.ticket_key
+                        ]
+                    ):
+                        if ch.field == "labels":
+                            t.labels = sorted(
+                                set(
+                                    t.labels
+                                    + [
+                                        s.strip()
+                                        for s in final.split(",")
+                                        if s.strip()
+                                    ]
+                                )
+                            )
+                        else:
+                            setattr(t, ch.field, final)
+        # queue holds only ids never popped — untouched proposals stay
+        self.state.proposed_changes = [
+            c for c in self.state.proposed_changes if c.id in queue
+        ]
+        keys = sorted(
+            {ch.ticket_key for ch in kept.values()} | set(dropped_keys)
+        )
+        key = ", ".join(keys)
+        parts = []
+        if applied:
+            parts.append(f"updated {', '.join(applied)}")
+        if dropped_keys:
+            parts.append(f"{len(dropped_keys)} rejected")
+        if failed:
+            parts.append(f"couldn't write {', '.join(failed)}")
+        await self._line(
+            f"{name} submitted field edits — {'; '.join(parts)} on {key}."
+        )
+        if applied and not failed:
+            result = f"Updated {len(applied)} field(s) on {key}."
+        elif applied:
+            result = (
+                f"{len(applied)} updated, {len(failed)} failed on {key}."
+            )
+        elif failed:
+            result = f"Could not write {', '.join(failed)} on {key}."
+        else:
+            result = f"Rejected {len(dropped_keys)} change(s) on {key}."
+        await ws.send_text(
+            ServerMessage(
+                event="changes_applied",
+                message=result,
+                state=self.state,
+            ).model_dump_json()
+        )
+        await self.push_state()
 
     async def _chat(self, ws: WebSocket, msg: ClientMessage) -> None:
         name = self._connections.get(ws, "")
@@ -1308,6 +1557,9 @@ class Meeting:
         # Batched via debounce — rapid chat flushes as ONE agent turn.
         # No round open -> the meeting's own facilitator answers
         # ("what can I do here?") instead of silently logging.
+        if rnd is not None:
+            # the "ready for review" idle cue resets on every line
+            rnd.state.last_chat_at = time.time()
         self._chat_pending.append((name, question))
         self._chat_gen += 1
         asyncio.create_task(self._flush_chat(self._chat_gen))
@@ -1333,7 +1585,13 @@ class Meeting:
             result = await mem.turn(
                 # same ground-truth snapshot as the lobby — keeps the
                 # private agent from confabulating session state
-                f"{self._snapshot()}\n{name} asks privately: {question}",
+                f"{self._snapshot()}\n"
+                + (
+                    self._pending_changes_text(rnd.ticket.key)
+                    if rnd is not None
+                    else ""
+                )
+                + f"{name} asks privately: {question}",
                 participants=self.state.participants,
                 phase="private",
             )
@@ -1344,9 +1602,6 @@ class Meeting:
                 name, "The facilitator hit an error — check the backend log."
             )
             return
-        # a private ask can inspect the live ticket and may legitimately
-        # propose a field change — don't let it fall into the void
-        self._ingest_changes(result)
         reply = result.get("discussion")
         if reply:
             await self._whisper(name, f"**You asked:** {question}\n\n{reply}")
@@ -1361,6 +1616,11 @@ class Meeting:
                 return
             rnd = self._round()
             batch, self._chat_pending = self._chat_pending, []
+            if rnd is not None:
+                # collect raw chat for the field-edit extractor — it
+                # reads the whole discussion at the review moment
+                rnd._chat_log.extend(f"{n}: {q}" for n, q in batch)
+                rnd._chat_log = rnd._chat_log[-300:]
             event = "\n".join(
                 f"[chat — opinion, not a vote] {n}: {q}"
                 for n, q in batch

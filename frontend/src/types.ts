@@ -26,6 +26,7 @@ export interface Ticket {
 }
 
 export type Phase =
+  | 'refining'
   | 'voting'
   | 'revealed'
   | 'discussion'
@@ -46,6 +47,10 @@ export interface RoundState {
   proposed_points: number | null
   proposed_comment: string | null
   agent_log: string[]
+  // unix seconds of the last public chat line — drives the SM's
+  // "ready for review" idle cue (env-tunable via IDLE_REVIEW_SEC)
+  last_chat_at: number | null
+  idle_review_sec: number
   committed: boolean
   closed: boolean
 }
@@ -76,7 +81,15 @@ export interface SessionState {
 }
 
 export interface ServerMessage {
-  event: 'state' | 'agent' | 'error' | 'committed' | 'whisper' | 'joined'
+  event:
+    | 'state'
+    | 'agent'
+    | 'error'
+    | 'committed'
+    | 'whisper'
+    | 'joined'
+    | 'reviewed'
+    | 'changes_applied'
   state?: SessionState
   message?: string
 }

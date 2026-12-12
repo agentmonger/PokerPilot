@@ -70,6 +70,8 @@ const round = (over: Partial<RoundState> = {}): RoundState => ({
   proposed_points: null,
   proposed_comment: null,
   agent_log: [],
+  last_chat_at: null,
+  idle_review_sec: 45,
   committed: false,
   closed: false,
   ...over,
@@ -166,10 +168,10 @@ describe('SM controls', () => {
     expect(ws.last()).toEqual({ action: 'deny_join', name: 'dev' })
   })
 
-  it('Estimate sends pick for that ticket', async () => {
+  it('Discuss sends pick for that ticket', async () => {
     const ws = await joinAndEnter('boss')
     pushState(ws, state({ tickets: [ticket('SCRUM-1')] }))
-    fireEvent.click(screen.getByRole('button', { name: 'Estimate' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Discuss' }))
     expect(ws.last()).toEqual({ action: 'pick', key: 'SCRUM-1' })
   })
 
@@ -215,7 +217,7 @@ describe('SM controls', () => {
     expect(ws.last()).toEqual({ action: 'remove', key: 'SCRUM-1' })
   })
 
-  it('proposed change card: Apply sends approve_change, Reject reject_change', async () => {
+  it('proposed changes list opens the modal; Submit sends one batch', async () => {
     const ws = await joinAndEnter('boss')
     pushState(
       ws,
@@ -228,15 +230,32 @@ describe('SM controls', () => {
             value: 'Better description here',
             reason: 'team flagged it',
           },
+          {
+            id: 'def456',
+            ticket_key: 'SCRUM-1',
+            field: 'summary',
+            value: 'New title',
+            reason: 'dev renamed it',
+          },
         ],
       })
     )
     expect(screen.getByText(/Proposed ticket changes/)).toBeTruthy()
-    expect(screen.getByText('Better description here')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
-    expect(ws.last()).toEqual({ action: 'approve_change', key: 'abc123' })
-    fireEvent.click(screen.getByRole('button', { name: 'Reject' }))
-    expect(ws.last()).toEqual({ action: 'reject_change', key: 'abc123' })
+    fireEvent.click(screen.getByRole('button', { name: 'Review & edit' }))
+    // both rows render as editable textareas inside the modal
+    expect(screen.getByDisplayValue('Better description here')).toBeTruthy()
+    expect(screen.getByDisplayValue('New title')).toBeTruthy()
+    // drop the summary row via its ✕, keep the description
+    const drops = screen.getAllByTitle('Drop this change')
+    fireEvent.click(drops[1])
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Submit changes' })
+    )
+    expect(ws.last()).toEqual({
+      action: 'submit_changes',
+      values: { abc123: 'Better description here' },
+      dropped: ['def456'],
+    })
   })
 
   it('voters never see the proposed-changes panel', async () => {
@@ -256,6 +275,57 @@ describe('SM controls', () => {
       })
     )
     expect(screen.queryByText(/Proposed ticket changes/)).toBeNull()
+  })
+
+  it('refining phase: review + estimate controls, no vote cards', async () => {
+    const ws = await joinAndEnter('boss')
+    pushState(
+      ws,
+      state({
+        tickets: [ticket('SCRUM-1')],
+        rounds: {
+          'SCRUM-1': round({
+            phase: 'refining',
+            last_chat_at: Date.now() / 1000 - 300, // 5 min idle → pulse
+            idle_review_sec: 45,
+          }),
+        },
+        active_ticket: 'SCRUM-1',
+      })
+    )
+    // cards stay hidden during discussion — no Fibonacci buttons
+    expect(screen.queryByRole('button', { name: '5' })).toBeNull()
+    // idle past the threshold → the cue reads "Ready for review"
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Ready for review' })
+    )
+    expect(ws.last()).toEqual({ action: 'review' })
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Start estimating →' })
+    )
+    expect(ws.last()).toEqual({ action: 'estimate' })
+  })
+
+  it('recent chat keeps the review button neutral, not pulsing', async () => {
+    const ws = await joinAndEnter('boss')
+    pushState(
+      ws,
+      state({
+        tickets: [ticket('SCRUM-1')],
+        rounds: {
+          'SCRUM-1': round({
+            phase: 'refining',
+            last_chat_at: Date.now() / 1000, // just now
+            idle_review_sec: 45,
+          }),
+        },
+        active_ticket: 'SCRUM-1',
+      })
+    )
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Review changes' })
+    )
+    expect(ws.last()).toEqual({ action: 'review' })
   })
 
   it('→SM chip sends delegate', async () => {
@@ -346,18 +416,18 @@ describe('voter flow', () => {
     )
     // open the review modal via the green preview box
     fireEvent.click(screen.getByText(/Posts to Jira: 5 SP/))
-    // edit a proposed field value, then Apply it
+    // edit a proposed field value, then Submit — the edit rides the batch
     const fieldArea = screen.getByDisplayValue('draft description')
     fireEvent.change(fieldArea, {
       target: { value: 'SM corrected description' },
     })
-    // the modal's Apply renders after the amber panel's — take the last
-    const applies = screen.getAllByRole('button', { name: 'Apply' })
-    fireEvent.click(applies[applies.length - 1])
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Submit changes' })
+    )
     expect(ws.last()).toEqual({
-      action: 'approve_change',
-      key: 'abc123',
-      text: 'SM corrected description',
+      action: 'submit_changes',
+      values: { abc123: 'SM corrected description' },
+      dropped: [],
     })
     // edit the comment draft, then approve — the edit posts verbatim
     const commentArea = screen.getByDisplayValue(/Votes 3\/5\/8/)

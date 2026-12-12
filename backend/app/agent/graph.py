@@ -20,14 +20,14 @@ import re
 import uuid
 from typing import Annotated, TypedDict
 
-from langchain_core.messages import SystemMessage
+from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode, tools_condition
 
 from app.agent.prompts import SYSTEM_PROMPT
-from app.agent.tools import TOOLS
-from app.models import Ticket
+from app.agent.tools import TOOLS, _FIELD_ALIASES
+from app.models import Ticket, TicketChange
 
 # ---------------------------------------------------------------------------
 # LLM access (lazy)
@@ -75,7 +75,6 @@ class AgentState(TypedDict, total=False):
     reveal_votes: bool             # set by the reveal tool
     committed_points: int | None   # set by the commit_estimate tool
     whispers: list                 # private messages queued by whisper tool
-    suggested_changes: list        # ticket field edits queued for SM review
 
 
 # small models sometimes emit a tool call as raw text instead of a real
@@ -183,3 +182,120 @@ def agent_step(state: AgentState) -> dict:
             "Ollama is unreachable — the facilitator agent cannot run."
         )
     return graph.invoke(state)
+
+
+# ---------- discussion -> field-edit extraction ----------
+#
+# Instead of a per-message tool call + popup, the round's raw chat is
+# collected and THIS one-shot pass runs at the review moment (Get
+# proposal / approve): the LLM reads the whole discussion and returns
+# the complete field set in one answer. Cheaper, and it sees the full
+# context — so "add name, age, address" merges with "include all
+# necessary fields" instead of competing with it.
+
+_EXTRACT_SYSTEM = """You extract Jira ticket field edits from a planning
+discussion. Read the discussion and decide which fields people asked to
+change. Return ONLY JSON shaped:
+{"field": {"value": "new content", "reason": "who asked and why"}}
+Allowed fields: summary, description, labels (comma-separated text).
+Merge every related request into ONE final value per field — additions
+combine into a single coherent text, replacements override. A request
+with no concrete content (e.g. "make it better") is not an edit.
+If no field needs changing, return {}."""
+
+_EXTRACT_JSON = re.compile(r"\{.*\}", re.S)
+
+
+def _parse_extracted_changes(
+    text: str, ticket_key: str
+) -> list[TicketChange]:
+    """Tolerant parser for the extractor's answer — small models wrap
+    JSON in prose, so grab the first {...} block and validate shape."""
+    m = _EXTRACT_JSON.search(text or "")
+    if not m:
+        return []
+    try:
+        data = json.loads(m.group(0))
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(data, dict):
+        return []
+    out: list[TicketChange] = []
+    for raw_field, spec in data.items():
+        field = _FIELD_ALIASES.get(str(raw_field).strip().lower())
+        if field is None or not isinstance(spec, dict):
+            continue
+        value = str(spec.get("value") or "").strip()
+        if not value:
+            continue
+        out.append(
+            TicketChange(
+                id=uuid.uuid4().hex[:8],
+                ticket_key=ticket_key,
+                field=field,
+                value=value,
+                reason=str(spec.get("reason") or ""),
+            )
+        )
+    return out
+
+
+def extract_ticket_changes(
+    chat_log: list[str], ticket: Ticket
+) -> list[TicketChange]:
+    """One-shot extraction over the round's whole discussion."""
+    llm = _get_llm()
+    if llm is None:
+        return []
+    resp = llm.invoke(
+        [
+            SystemMessage(_EXTRACT_SYSTEM),
+            HumanMessage(
+                f'Ticket {ticket.key}: "{ticket.summary}"\n'
+                f"Current description: {ticket.description or '(empty)'}\n"
+                f"Current labels: {', '.join(ticket.labels) or '(none)'}\n\n"
+                "Discussion:\n" + "\n".join(chat_log[-200:])
+            ),
+        ]
+    )
+    return _parse_extracted_changes(str(resp.content), ticket.key)
+
+
+_POLISH_SYSTEM = """You clean up Jira field text a Scrum Master approved.
+For each field, fix grammar, spelling and structure (bullets or a
+simple list when the text enumerates items) — preserve every fact and
+detail verbatim, change NOTHING semantically. Return ONLY JSON shaped:
+{"field": "cleaned text"}"""
+
+
+def polish_field_updates(
+    ticket_key: str, values: dict[str, str]
+) -> dict[str, str]:
+    """One-shot cleanup of the SM's reviewed field values — the final
+    wording pass before anything lands in Jira. Falls back to the raw
+    text on any parse trouble: the SM's words are never lost."""
+    llm = _get_llm()
+    if llm is None:
+        return values
+    resp = llm.invoke(
+        [
+            SystemMessage(_POLISH_SYSTEM),
+            HumanMessage(
+                f"Ticket {ticket_key} — reviewed field values:\n"
+                + json.dumps(values, indent=1)
+            ),
+        ]
+    )
+    m = _EXTRACT_JSON.search(str(resp.content))
+    if not m:
+        return values
+    try:
+        data = json.loads(m.group(0))
+    except json.JSONDecodeError:
+        return values
+    if not isinstance(data, dict):
+        return values
+    return {
+        field: str(data.get(field) or "").strip() or value
+        for field, value in values.items()
+    }

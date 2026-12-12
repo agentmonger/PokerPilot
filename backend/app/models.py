@@ -65,6 +65,7 @@ class TicketChange(BaseModel):
 
 
 class SessionPhase(str, Enum):
+    REFINING = "refining"      # opened for discussion, cards hidden
     VOTING = "voting"          # cards open
     REVEALED = "revealed"      # votes shown, agent discusses spread
     DISCUSSION = "discussion"  # outliers asked to justify; team discusses
@@ -88,12 +89,14 @@ class RoundState(BaseModel):
     """One ticket's estimation round inside a session — its own phase
     machine, votes and facilitator memory."""
     ticket_key: str
-    phase: SessionPhase = SessionPhase.VOTING
+    phase: SessionPhase = SessionPhase.REFINING
     votes: dict[str, int] = Field(default_factory=dict)  # voter -> points
     discussion_notes: list[str] = Field(default_factory=list)
     proposed_points: Optional[int] = None
     proposed_comment: Optional[str] = None  # the comment draft shown to the SM
     agent_log: list[str] = Field(default_factory=list)   # agent messages for UI
+    last_chat_at: Optional[float] = None     # idle cue for "ready to review"
+    idle_review_sec: float = 45.0            # env-tunable threshold for it
     committed: bool = False
     closed: bool = False           # SM ended the round (committed or not)
 
@@ -136,6 +139,8 @@ class ClientMessage(BaseModel):
     ask: bool = False                  # search: translate via LLM first
     pm: bool = False                   # chat: private 1:1 with the facilitator
     key: Optional[str] = None            # pick: ticket to open a round on
+    values: Optional[dict] = None        # submit_changes: {id: edited value}
+    dropped: Optional[list] = None       # submit_changes: rejected ids
 
 
 class ServerMessage(BaseModel):

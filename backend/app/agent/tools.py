@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import os
 import statistics
-import uuid
 from typing import Annotated
 
 from langchain_core.messages import ToolMessage
@@ -17,7 +16,7 @@ from langchain_core.tools import InjectedToolCallId, tool
 from langgraph.prebuilt import InjectedState
 from langgraph.types import Command
 
-from app.models import FIBONACCI_DECK, TicketChange
+from app.models import FIBONACCI_DECK
 
 
 def _vote_str(votes: dict) -> str:
@@ -288,64 +287,6 @@ _FIELD_ALIASES = {
 }
 
 
-@tool
-def suggest_ticket_change(
-    field: str,
-    value: str,
-    reason: str,
-    state: Annotated[dict, InjectedState],
-    tool_call_id: Annotated[str, InjectedToolCallId],
-) -> Command:
-    """Propose an edit to a ticket field: queued for Scrum Master
-    review — this tool writes NOTHING to Jira. The SM sees the proposal
-    and approves or rejects it. Call this when the discussion reveals
-    the ticket itself is wrong (description incomplete, summary off,
-    missing label). `field`: summary | description | labels — aliases
-    work too (title→summary, tag→labels). `value`: the proposed new
-    content (labels as comma-separated text)."""
-    # humans and small models say "title"/"tag" — normalize so a
-    # legitimate request isn't bounced just for vocabulary
-    raw_field = (field or "").strip().lower()
-    norm = _FIELD_ALIASES.get(raw_field)
-    if norm is None:
-        return Command(
-            update=_msg(
-                f"Rejected: '{raw_field}' is not editable — only "
-                "summary, description and labels. Propose it in "
-                "the commit comment instead.",
-                tool_call_id,
-            )
-        )
-    ticket = state.get("ticket")
-    if ticket is None:
-        return Command(
-            update=_msg(
-                "No ticket is open — changes can only be proposed "
-                "inside a round.",
-                tool_call_id,
-            )
-        )
-    change = TicketChange(
-        id=uuid.uuid4().hex[:8],
-        ticket_key=ticket.key,
-        field=norm,
-        value=value,
-        reason=reason or "",
-    )
-    changes = list(state.get("suggested_changes") or [])
-    changes.append(change.model_dump())
-    return Command(
-        update={
-            "suggested_changes": changes,
-            **_msg(
-                f"Proposed {norm} update on {ticket.key} queued for "
-                "the Scrum Master — announce it briefly.",
-                tool_call_id,
-            ),
-        }
-    )
-
-
 # the comment budget lives in the tool's own description — that's the
 # text the model reads when deciding what to write. Configurable via
 # JIRA_COMMENT_LIMIT; instruction only, the comment posts as written.
@@ -367,5 +308,4 @@ TOOLS = [
     start_discussion,
     propose,
     commit_estimate,
-    suggest_ticket_change,
 ]

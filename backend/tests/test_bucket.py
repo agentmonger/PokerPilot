@@ -49,7 +49,16 @@ def test_pick_opens_round_and_sets_active(meeting):
         await meeting.handle(boss, msg("search", text="x"))
         await meeting.handle(boss, msg("pick", key="SCRUM-1"))
         assert meeting.state.active_ticket == "SCRUM-1"
-        assert meeting._rounds["SCRUM-1"].state.phase == SessionPhase.VOTING
+        # pick opens discussion — cards appear only on "estimate"
+        assert (
+            meeting._rounds["SCRUM-1"].state.phase
+            == SessionPhase.REFINING
+        )
+        await meeting.handle(boss, msg("estimate"))
+        assert (
+            meeting._rounds["SCRUM-1"].state.phase
+            == SessionPhase.VOTING
+        )
 
     run(t())
 
@@ -65,7 +74,7 @@ def test_pick_second_ticket_pauses_first_round(meeting):
         # paused, not destroyed: stays open (closed only via close/remove),
         # votes and phase survive for a later re-pick
         assert not r1.state.closed and not r1.state.committed
-        assert r1.state.phase == SessionPhase.VOTING
+        assert r1.state.phase == SessionPhase.REFINING
 
     run(t())
 

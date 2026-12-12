@@ -91,6 +91,7 @@ def test_kick_drops_votes(meeting):
         boss, dev, sam = await _three(meeting)
         await meeting.handle(boss, msg("search", text="x"))
         await meeting.handle(boss, msg("pick", key="SCRUM-1"))
+        await meeting.handle(boss, msg("estimate"))
         await meeting.handle(dev, msg("vote", value=5))
         assert meeting._rounds["SCRUM-1"].state.votes
         await meeting.handle(boss, msg("kick", name="dev"))
