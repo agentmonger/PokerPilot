@@ -279,7 +279,10 @@ class JiraRestClient:
                 "PUT", f"/issue/{key}", json={"fields": {field: payload}}
             )
             return True
-        except Exception:
+        except Exception as e:
+            # never fail silently — the SM's Apply reported "could not
+            # write" in the room, the reason lives here
+            print(f"update_field({key}, {field}) failed: {e}")
             return False
 
     def add_comment(self, key: str, body: str) -> Optional[Ticket]:
