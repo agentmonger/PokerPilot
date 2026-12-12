@@ -28,6 +28,18 @@ npm run dev          # http://localhost:5173
 - `python`/`uvicorn` CLIs aren't on Git Bash PATH — use `python -m uvicorn`.
 - Node is at `C:\Program Files\nodejs` — may need `export PATH="/c/Program Files/nodejs:$PATH"` in Git Bash.
 
+## Tests (regression suite — run before every commit)
+
+```bash
+cd backend && python -m pytest tests/ -q   # 48 ws-protocol tests, no Ollama/Jira needed
+cd frontend && npm test                  # vitest — pure helpers (jql.ts)
+cd frontend && npx tsc --noEmit          # typecheck
+```
+
+Backend tests fake the WebSocket/Jira store and stub `agent_step`, so they
+cover the full join/role/bucket/round protocol offline. Add a scenario to
+`backend/tests/` whenever a ws behavior changes.
+
 ## Ollama GPU gotcha (RTX 50-series)
 
 `ollama ps` showing `100% CPU` = GPU discovery failed. Fix: copy DLLs from

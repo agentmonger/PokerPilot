@@ -1,0 +1,178 @@
+"""Shared fakes + helpers for the ScrumAI ws test suite.
+
+Runs without Ollama, Jira or a browser: agent_step is stubbed to return
+a canned "ok" result, sockets are FakeWS objects that record pushes,
+and the Jira store is an in-memory dict. Test the protocol, not the IO.
+"""
+import asyncio
+import json
+import sys
+import os
+from typing import Optional
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import app.ws as ws_mod  # noqa: E402
+from app.models import ClientMessage, SessionPhase, Ticket  # noqa: E402
+from app.ws import Meeting  # noqa: E402
+
+run = asyncio.run
+
+
+class FakeWS:
+    """A WebSocket that records everything pushed to it."""
+
+    def __init__(self):
+        self.sent: list[dict] = []
+        self.closed: Optional[int] = None
+        self.accepted = False
+
+    async def accept(self):
+        self.accepted = True
+
+    async def send_text(self, text: str):
+        self.sent.append(json.loads(text))
+
+    async def close(self, code: int = 1000, reason: str = ""):
+        self.closed = code
+
+    # --- query helpers -------------------------------------------------
+    def msgs(self, event: str) -> list[dict]:
+        return [m for m in self.sent if m.get("event") == event]
+
+    def last_state(self) -> dict:
+        states = self.msgs("state")
+        assert states, "no state message received"
+        return states[-1]["state"]
+
+    def errors(self) -> list[str]:
+        return [m["message"] for m in self.msgs("error")]
+
+    def joined_name(self) -> Optional[str]:
+        joined = self.msgs("joined")
+        return joined[-1]["message"] if joined else None
+
+    def clear(self):
+        self.sent.clear()
+
+
+class FakeStore:
+    """In-memory JiraClient stand-in: serves tickets, records commits."""
+
+    def __init__(self, tickets: Optional[list[Ticket]] = None):
+        self._tickets = {
+            t.key: t
+            for t in (
+                tickets
+                if tickets is not None
+                else [
+                    Ticket(
+                        key=f"SCRUM-{i}",
+                        summary=f"Ticket {i}",
+                        story_points=5.0 if i >= 4 else None,
+                    )
+                    for i in range(1, 6)
+                ]
+            )
+        }
+        self.commits: dict[str, float] = {}
+
+    def list_statuses(self) -> list[str]:
+        return ["To Do", "In Progress", "In Review", "Done"]
+
+    def list_tickets(self, query: Optional[str] = None) -> list[Ticket]:
+        return list(self._tickets.values())
+
+    def get_ticket(self, key: str) -> Optional[Ticket]:
+        return self._tickets.get(key)
+
+    def set_story_points(self, key: str, points: float) -> Optional[Ticket]:
+        t = self._tickets.get(key)
+        if t:
+            t.story_points = points
+            self.commits[key] = points
+        return t
+
+    def add_comment(self, key: str, body: str) -> Optional[Ticket]:
+        t = self._tickets.get(key)
+        if t:
+            t.comments.append(body)
+        return t
+
+    def set_assignee(self, key: str, assignee: str) -> Optional[Ticket]:
+        t = self._tickets.get(key)
+        if t:
+            t.assignee = assignee
+        return t
+
+
+@pytest.fixture
+def fake_agent(monkeypatch):
+    """Stub agent_step — returns 'ok' discussion; keep_messages echoes
+    the incoming history so _compact_history doesn't explode. Tests that
+    need a specific result set meeting._mem's queue directly instead."""
+
+    def _step(state):
+        return {
+            "discussion": "ok",
+            "messages": state.get("messages", []),
+        }
+
+    monkeypatch.setattr(ws_mod, "agent_step", _step)
+
+
+@pytest.fixture
+def meeting(fake_agent) -> Meeting:
+    return Meeting("sess1", FakeStore())
+
+
+# ---------- protocol helpers ----------
+
+def msg(action: str, **kw) -> ClientMessage:
+    return ClientMessage(action=action, **kw)
+
+
+async def connect(meeting: Meeting) -> FakeWS:
+    ws = FakeWS()
+    await meeting.connect(ws)
+    return ws
+
+
+async def join_as(
+    meeting: Meeting,
+    name: str,
+    uid: Optional[str] = None,
+    sm: bool = False,
+) -> FakeWS:
+    ws = await connect(meeting)
+    await meeting.handle(ws, msg("join", name=name, uid=uid, is_scrum_master=sm))
+    return ws
+
+
+async def admit_all(meeting: Meeting, sm_ws: FakeWS) -> None:
+    """Approve every pending join request."""
+    while meeting.state.pending:
+        await meeting.handle(
+            sm_ws, msg("approve_join", name=meeting.state.pending[0])
+        )
+
+
+def names(meeting: Meeting) -> list[str]:
+    return [p.name for p in meeting.state.participants]
+
+
+def participant(meeting: Meeting, name: str):
+    return next((p for p in meeting.state.participants if p.name == name), None)
+
+
+async def setup_round(
+    meeting: Meeting, sm_ws: FakeWS, key: str = "SCRUM-1"
+):
+    """Search the bucket, pick a ticket, return the open round."""
+    await meeting.handle(sm_ws, msg("search", text="project = SCRUM"))
+    await meeting.handle(sm_ws, msg("pick", key=key))
+    rnd = meeting._rounds[key]
+    assert rnd.state.phase == SessionPhase.VOTING
+    return rnd
