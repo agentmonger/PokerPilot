@@ -1,9 +1,9 @@
 ---
-name: scrumai
-description: How to run and navigate the ScrumAI planning-poker app (FastAPI + React + Ollama/Llama) on this machine.
+name: pokerpilot
+description: How to run and navigate the PokerPilot planning-poker app (FastAPI + React + Ollama/Llama) on this machine.
 ---
 
-# ScrumAI — run & architecture notes
+# PokerPilot — run & architecture notes
 
 AI Scrum Master for Planning Poker. LLM (Ollama/Llama 3.1) writes the
 facilitation via a ReAct agent loop (LLM calls tools); Ollama is REQUIRED —

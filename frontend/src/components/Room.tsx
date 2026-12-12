@@ -1,3 +1,5 @@
+// Copyright (C) 2026 PokerPilot contributors
+// SPDX-License-Identifier: AGPL-3.0-only
 import { useEffect, useRef, useState } from 'react'
 import type { RoundState, ServerMessage, SessionState, Ticket } from '../types'
 import { FIBONACCI_DECK } from '../types'
@@ -91,7 +93,7 @@ export default function Room({
     // refresh shouldn't eject you — rejoin under the stored identity
     // (sessionStorage is per-tab: invite links in a new tab still
     // land on the Join screen for THEIR own name)
-    const saved = sessionStorage.getItem(`scrumai.join.${sessionId}`)
+    const saved = sessionStorage.getItem(`pokerpilot.join.${sessionId}`)
     if (saved) {
       try {
         const j = JSON.parse(saved)
@@ -100,7 +102,7 @@ export default function Room({
         setName(j.name)
         setJoined(true)
       } catch {
-        sessionStorage.removeItem(`scrumai.join.${sessionId}`)
+        sessionStorage.removeItem(`pokerpilot.join.${sessionId}`)
       }
     }
     const connect = () => {
@@ -132,7 +134,7 @@ export default function Room({
           if (joinRef.current) {
             joinRef.current.name = msg.message
             sessionStorage.setItem(
-              `scrumai.join.${sessionId}`,
+              `pokerpilot.join.${sessionId}`,
               JSON.stringify(joinRef.current)
             )
           }
@@ -172,7 +174,7 @@ export default function Room({
         if (wsRef.current === ws) wsRef.current = null
         else if (wsRef.current) return
         if (e.code === 4404 || e.code === 4403) {
-          sessionStorage.removeItem(`scrumai.join.${sessionId}`)
+          sessionStorage.removeItem(`pokerpilot.join.${sessionId}`)
           joinRef.current = null
           setWsDead(true)
           setDeadMsg(
@@ -292,7 +294,7 @@ export default function Room({
   const myName = name.trim()
   // whoever created the session joins as its Scrum Master — a marker
   // set by App's create flow; link-joiners have no flag and stay voters
-  const isCreator = !!sessionStorage.getItem(`scrumai.creator.${sessionId}`)
+  const isCreator = !!sessionStorage.getItem(`pokerpilot.creator.${sessionId}`)
   // role comes from server state, not the join flag — delegation can
   // change it mid-session and refresh must reflect the truth
   const isSM =
@@ -430,7 +432,7 @@ export default function Room({
             </div>
             <button
               onClick={() => {
-                sessionStorage.removeItem(`scrumai.join.${sessionId}`)
+                sessionStorage.removeItem(`pokerpilot.join.${sessionId}`)
                 joinRef.current = null
                 onLeave()
               }}

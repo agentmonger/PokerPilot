@@ -1,3 +1,5 @@
+# Copyright (C) 2026 PokerPilot contributors
+# SPDX-License-Identifier: AGPL-3.0-only
 """Tools the facilitator agent can call.
 
 Design rule: Python provides *capabilities + guards*; the LLM decides when

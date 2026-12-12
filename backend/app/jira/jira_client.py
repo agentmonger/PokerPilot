@@ -1,3 +1,5 @@
+# Copyright (C) 2026 PokerPilot contributors
+# SPDX-License-Identifier: AGPL-3.0-only
 """Real Jira Cloud REST implementation of the JiraClient protocol.
 
 main.py requires JIRA_DOMAIN in backend/.env — no local fallback.

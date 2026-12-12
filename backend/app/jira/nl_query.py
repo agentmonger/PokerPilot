@@ -1,3 +1,5 @@
+# Copyright (C) 2026 PokerPilot contributors
+# SPDX-License-Identifier: AGPL-3.0-only
 """Natural-language → JQL translation via a one-shot LLM call.
 
 Deliberately NOT an agent: no ReAct loop, no tools, no state — a single

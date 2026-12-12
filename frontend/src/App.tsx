@@ -1,3 +1,5 @@
+// Copyright (C) 2026 PokerPilot contributors
+// SPDX-License-Identifier: AGPL-3.0-only
 import { useState } from 'react'
 import { createSession } from './api'
 import Room from './components/Room'
@@ -22,7 +24,7 @@ export default function App() {
       .then((id) => {
         // whoever creates the session is its Scrum Master — the room
         // joins them with the role flag; link-joiners never get one
-        sessionStorage.setItem(`scrumai.creator.${id}`, '1')
+        sessionStorage.setItem(`pokerpilot.creator.${id}`, '1')
         joinSession(id)
       })
       .catch((e) => setError(String(e)))
@@ -43,7 +45,7 @@ export default function App() {
   return (
     <div className="mx-auto max-w-md px-6 py-24">
       <header className="mb-8 text-center">
-        <h1 className="text-3xl font-bold tracking-tight">ScrumAI</h1>
+        <h1 className="text-3xl font-bold tracking-tight">PokerPilot</h1>
         <p className="mt-2 text-slate-400">
           AI Scrum Master — create a session, search your Jira backlog
           inside it, and share the invite link. The team estimates each

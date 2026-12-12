@@ -1,4 +1,4 @@
-# ScrumAI
+# PokerPilot
 
 AI Scrum Master agent — v1: real-time **Planning Poker** where a local Llama model
 facilitates the session, proposes a consensus estimate, and (on Scrum Master
@@ -97,3 +97,20 @@ All knobs live in `.env` files — no code edits needed:
 6. SM approves (or adjusts) → `story_points` + a comment are written to
    the Jira issue via `JiraRestClient`; SM closes the round and picks
    the next ticket
+
+## Licensing
+
+Copyright (C) 2026 PokerPilot contributors.
+
+PokerPilot is free and open source under the **GNU Affero General Public
+License v3.0** (AGPL-3.0) — see [`LICENSE`](LICENSE).
+
+**Commercial licenses** are available for companies that want to embed,
+re-brand, or host PokerPilot without AGPL obligations. For commercial
+licensing inquiries, open a GitHub Discussion or contact the maintainer
+via the GitHub profile.
+
+## Attribution
+
+Built with [Llama](https://www.llama.com/) (Llama 3.1 via Ollama),
+subject to the Llama Community License.

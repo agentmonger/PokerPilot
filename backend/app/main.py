@@ -1,3 +1,5 @@
+# Copyright (C) 2026 PokerPilot contributors
+# SPDX-License-Identifier: AGPL-3.0-only
 """FastAPI entrypoint: REST for tickets/sessions, WebSocket for rooms."""
 from __future__ import annotations
 
@@ -27,7 +29,7 @@ store = JiraRestClient()
 print(f"Jira store: {os.environ['JIRA_DOMAIN']}")
 rooms = RoomManager(store)
 
-app = FastAPI(title="ScrumAI", version="0.1.0")
+app = FastAPI(title="PokerPilot", version="0.1.0")
 app.include_router(voice_router)
 
 app.add_middleware(

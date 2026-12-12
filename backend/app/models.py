@@ -1,3 +1,5 @@
+# Copyright (C) 2026 PokerPilot contributors
+# SPDX-License-Identifier: AGPL-3.0-only
 """Pydantic models for tickets, votes, and planning-poker sessions."""
 from __future__ import annotations
 

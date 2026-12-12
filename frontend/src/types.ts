@@ -1,3 +1,5 @@
+// Copyright (C) 2026 PokerPilot contributors
+// SPDX-License-Identifier: AGPL-3.0-only
 export interface LinkedTicket {
   // human direction from this ticket's POV, e.g. "blocks" / "is blocked by"
   relation: string

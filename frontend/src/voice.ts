@@ -1,3 +1,5 @@
+// Copyright (C) 2026 PokerPilot contributors
+// SPDX-License-Identifier: AGPL-3.0-only
 // Voice output (TTS) helpers — all browser speechSynthesis usage lives
 // here. Delete with useAgentVoice.ts + VoiceBar.tsx to remove voice.
 

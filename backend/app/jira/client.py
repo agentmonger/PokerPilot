@@ -1,3 +1,5 @@
+# Copyright (C) 2026 PokerPilot contributors
+# SPDX-License-Identifier: AGPL-3.0-only
 """JiraClient protocol — the seam between the agent and any ticket backend.
 
 Implementations:

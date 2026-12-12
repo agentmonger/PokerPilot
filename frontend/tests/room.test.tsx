@@ -96,7 +96,7 @@ const state = (over: Partial<SessionState> = {}): SessionState => ({
 
 /** Render + join as `name`, return the mock socket. */
 async function enter(name: string, { creator = false } = {}) {
-  if (creator) sessionStorage.setItem('scrumai.creator.abc', '1')
+  if (creator) sessionStorage.setItem('pokerpilot.creator.abc', '1')
   render(<Room sessionId="abc" onLeave={() => {}} />)
   const ws = MockWS.instances.at(-1)!
   await act(async () => {}) // flush ws.onopen microtask

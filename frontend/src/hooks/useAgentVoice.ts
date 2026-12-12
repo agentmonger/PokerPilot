@@ -1,3 +1,5 @@
+// Copyright (C) 2026 PokerPilot contributors
+// SPDX-License-Identifier: AGPL-3.0-only
 import { useEffect, useRef } from 'react'
 import { speak, speakableText } from '../voice'
 

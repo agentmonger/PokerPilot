@@ -1,3 +1,5 @@
+# Copyright (C) 2026 PokerPilot contributors
+# SPDX-License-Identifier: AGPL-3.0-only
 """LangGraph Scrum Master agent — ReAct loop.
 
 The LLM orchestrates: it calls tools (get_ticket / get_participants /

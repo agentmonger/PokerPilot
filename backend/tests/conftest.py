@@ -1,4 +1,4 @@
-"""Shared fakes + helpers for the ScrumAI ws test suite.
+"""Shared fakes + helpers for the PokerPilot ws test suite.
 
 Runs without Ollama, Jira or a browser: agent_step is stubbed to return
 a canned "ok" result, sockets are FakeWS objects that record pushes,
