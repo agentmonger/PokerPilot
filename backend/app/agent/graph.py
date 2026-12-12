@@ -86,7 +86,10 @@ _FAKE_JSON_CALL = re.compile(
     r'\{\s*"name"\s*:\s*"(\w+)"\s*,\s*"parameters"\s*:\s*(\{.*\})\s*\}',
     re.S,
 )
-_FAKE_BRACKET_CALL = re.compile(r"\[(\w+)\(\)\]")
+# "[tool()]", "(toolname)", "[toolname]" — all convert to a real call
+# when the name matches a real tool (prose like "(the facilitator)"
+# never matches _TOOL_NAMES, so no false positives)
+_FAKE_BRACKET_CALL = re.compile(r"[\(\[]\s*(\w+)(?:\(\))?\s*[\)\]]")
 # small models also NARRATE decisions instead of calling the tool —
 # "I propose an estimate of 8". Convert that prose into a real propose
 # call or the round deadlocks (phase never reaches proposed, so the SM

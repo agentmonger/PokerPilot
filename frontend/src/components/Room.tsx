@@ -222,6 +222,11 @@ export default function Room({
     round?.phase === 'proposed' ||
     round?.phase === 'committed'
   const covered = Object.values(state?.rounds ?? {}).filter((r) => r.closed)
+  const committed = covered.filter((r) => r.committed)
+  const totalSP = committed.reduce((s, r) => s + (r.proposed_points ?? 0), 0)
+  const devCount =
+    state?.participants.filter((p) => !p.is_scrum_master).length ?? 0
+  const smCount = (state?.participants.length ?? 0) - devCount
 
   if (!joined) {
     return (
@@ -318,6 +323,16 @@ export default function Room({
           </div>
         </div>
 
+        {/* session stats — compact headline: people, bucket, progress */}
+        {state && (
+          <p className="-mt-3 text-xs text-slate-500">
+            {smCount > 0 ? `${smCount} SM + ` : ''}
+            {devCount} dev{devCount === 1 ? '' : 's'} ·{' '}
+            {state.tickets.length} in bucket · {covered.length} covered ·{' '}
+            {totalSP} SP committed
+          </p>
+        )}
+
         {error && (
           <div className="rounded-lg border border-rose-800 bg-rose-950/60 px-4 py-2 text-sm text-rose-200">
             {error}
@@ -373,6 +388,19 @@ export default function Room({
 
         {/* ticket list — shared across the session; SM clicks to open a round */}
         <div>
+          {isSM && !!state?.tickets.length && (
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-xs text-slate-500">
+                {state.tickets.length} in bucket — searches add more
+              </span>
+              <button
+                onClick={() => send({ action: 'clear' })}
+                className="text-xs text-slate-400 hover:text-rose-300"
+              >
+                Clear bucket
+              </button>
+            </div>
+          )}
           {!state?.tickets.length && (
             <p className="text-sm text-slate-500">
               {state?.last_query
@@ -427,6 +455,11 @@ export default function Room({
                         closed
                       </span>
                     )}
+                    {r && !r.closed && !isActive && (
+                      <span className="rounded bg-slate-700 px-2 py-0.5 text-xs text-slate-300">
+                        paused — {r.phase}
+                      </span>
+                    )}
                   </div>
                   <div className="flex items-center gap-3">
                     <span className="max-w-xs truncate text-sm text-slate-300">
@@ -470,6 +503,20 @@ export default function Room({
                           {isActive ? 'Active' : 'Estimate'}
                         </button>
                       )
+                    )}
+                    {/* SM can prune the bucket — not while a round on it
+                        is open */}
+                    {isSM && !isActive && !(r && !r.closed) && (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          send({ action: 'remove', key: t.key })
+                        }}
+                        title="Remove from bucket"
+                        className="text-slate-500 hover:text-rose-300"
+                      >
+                        ✕
+                      </button>
                     )}
                   </div>
                 </li>

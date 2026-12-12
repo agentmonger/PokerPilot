@@ -60,6 +60,12 @@ def _to_jql(text: str) -> str:
     return f'summary ~ "{text.replace(chr(34), "")}"'
 
 
+def _vote_summary(rnd: "Round") -> str:
+    """'edge=2, sam=5' — actual votes injected into agent events so the
+    model analyzes REAL data instead of inventing a spread."""
+    return ", ".join(f"{n}={v}" for n, v in rnd.state.votes.items())
+
+
 class _AgentMemory:
     """One scope of facilitator memory — the meeting lobby OR one ticket
     round. Owns the LangGraph message history, compaction and whisper
@@ -124,10 +130,11 @@ class _AgentMemory:
         if not result.get("discussion") and not result.get("whispers"):
             raise RuntimeError("The facilitator produced no response.")
         # the model sometimes echoes the event envelope back ("[phase:
-        # voting] edge: ...") — strip metadata before it reaches the log
+        # voting] edge: ..." or "[chat — opinion, not a vote] ...") —
+        # strip metadata before it reaches the log
         if result.get("discussion"):
             result["discussion"] = re.sub(
-                r"^\s*\[phase:[^\]]*\]\s*", "", result["discussion"]
+                r"^\s*\[(phase|chat)[^\]]*\]\s*", "", result["discussion"]
             )
         # private messages the agent chose to send via whisper
         for w in result.get("whispers") or []:
@@ -363,10 +370,14 @@ class Meeting:
                     n in rnd.state.votes for n in voters
                 )
                 if complete:
+                    # reveal is mechanical — don't wait for the model to
+                    # call it; inject the real values so it can't confabulate
+                    rnd.state.phase = SessionPhase.REVEALED
+                    await self.push_state()
                     event += (
-                        " All remaining votes are in. Call reveal, then "
-                        "decide whether the spread needs discussion or "
-                        "you can propose an estimate."
+                        f" All votes are in: {_vote_summary(rnd)}. "
+                        "Analyze the spread — start_discussion if it "
+                        "needs talking through, or propose an estimate."
                     )
             result = await rnd._agent_turn(event)
             if result.get("reveal_votes"):
@@ -385,6 +396,8 @@ class Meeting:
                 "search": self._search,
                 "pick": self._pick,
                 "close": self._close,
+                "remove": self._remove_ticket,
+                "clear": self._clear_tickets,
                 "vote": self._vote,
                 "approve": self._approve,
                 "adjust": self._adjust,
@@ -497,8 +510,62 @@ class Meeting:
                 ).model_dump_json()
             )
             return
-        self.state.tickets = tickets
+        # searches ADD to the bucket (dedupe by key) — the SM builds the
+        # session's agenda incrementally; remove/clear prune it
+        have = {t.key for t in self.state.tickets}
+        self.state.tickets.extend(t for t in tickets if t.key not in have)
         self.state.last_query = jql or "project backlog (default)"
+        await self.push_state()
+
+    async def _remove_ticket(self, ws: WebSocket, msg: ClientMessage) -> None:
+        name = self._connections.get(ws, "")
+        if not self._is_sm(name):
+            await ws.send_text(
+                ServerMessage(
+                    event="error",
+                    message="Only the Scrum Master prunes the bucket.",
+                ).model_dump_json()
+            )
+            return
+        key = (msg.key or "").strip()
+        rnd = self._rounds.get(key)
+        if key == self.state.active_ticket or (
+            rnd is not None and not rnd.state.closed
+        ):
+            await ws.send_text(
+                ServerMessage(
+                    event="error",
+                    message=f"{key} has an open round — close it first.",
+                ).model_dump_json()
+            )
+            return
+        self.state.tickets = [
+            t for t in self.state.tickets if t.key != key
+        ]
+        await self.push_state()
+
+    async def _clear_tickets(
+        self, ws: WebSocket, msg: ClientMessage
+    ) -> None:
+        name = self._connections.get(ws, "")
+        if not self._is_sm(name):
+            await ws.send_text(
+                ServerMessage(
+                    event="error",
+                    message="Only the Scrum Master clears the bucket.",
+                ).model_dump_json()
+            )
+            return
+        if any(not r.state.closed for r in self._rounds.values()):
+            await ws.send_text(
+                ServerMessage(
+                    event="error",
+                    message="A round is still open — close it first.",
+                ).model_dump_json()
+            )
+            return
+        # closed rounds keep their entry in rounds{} + session summary
+        self.state.tickets = []
         await self.push_state()
 
     async def _pick(self, ws: WebSocket, msg: ClientMessage) -> None:
@@ -639,14 +706,16 @@ class Meeting:
                 f"{name} voted. Waiting on: {', '.join(pending)}."
             )
             return
-        # all votes in -> the agent reveals and analyzes
+        # all votes in -> reveal deterministically (mechanical, nothing
+        # for the model to decide), then let it analyze REAL values —
+        # without them it narrates a fabricated spread and fake voters
+        rnd.state.phase = SessionPhase.REVEALED
+        await self.push_state()
         result = await rnd._agent_turn(
-            "All votes are in. Call reveal, then decide whether the "
-            "spread needs discussion or you can propose an estimate."
+            f"All votes are in: {_vote_summary(rnd)}. Analyze the "
+            "spread — call start_discussion if it needs talking "
+            "through, or propose an estimate."
         )
-        if result.get("reveal_votes"):
-            rnd.state.phase = SessionPhase.REVEALED
-            await self.push_state()
         rnd._apply_result(result)
         await rnd.push_agent(result["discussion"])
 
