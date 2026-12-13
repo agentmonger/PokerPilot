@@ -33,6 +33,13 @@ venv/
 node_modules/
 frontend/dist/
 
+# Test coverage artifacts
+.coverage
+coverage/
+
+# Runtime artifacts
+*.log
+
 # OS / editor
 Thumbs.db
 .DS_Store
