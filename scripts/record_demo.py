@@ -65,11 +65,11 @@ def run():
     try:
         # ---- title ----
         sm.goto(BASE)
-        beat(sm, "PokerPilot — an AI Scrum Master that runs locally on Llama", 3.5)
+        beat(sm, "Meet Pilot — an AI Scrum Master that runs locally on Llama", 3.5)
 
         # ---- create + join ----
         beat(sm, "Create a session — you're its Scrum Master", 1.5)
-        sm.get_by_text("Create session — as Scrum Master").click()
+        sm.get_by_role("button", name="Create a session").click()
         sm.get_by_placeholder("Your name").wait_for(timeout=20000)
         sm.get_by_placeholder("Your name").fill("boss")
         sm.get_by_role("button", name="Join").click()
@@ -162,8 +162,11 @@ def run():
         dev.get_by_role("button", name="5", exact=True).first.click()
         sam.get_by_role("button", name="8", exact=True).first.click()
         edge.get_by_role("button", name="3", exact=True).first.click()
+        # the estimate click starts an agent turn that holds the session
+        # lock — the three votes queue behind it, so the reveal (and the
+        # Get proposal button) can lag a slow Ollama turn well past 30s
         get_prop = sm.get_by_role("button", name="Get proposal")
-        get_prop.wait_for(timeout=30000)
+        get_prop.wait_for(timeout=120000)
         time.sleep(3)
 
         # the agent asks voters to justify the spread — answer it, or it
@@ -193,9 +196,29 @@ def run():
         approve.wait_for(timeout=240000)
         beat(sm, "Agent proposed — SM keeps final say", 2.5)
         approve.click()
-        time.sleep(8)
+        # the commit is a multi-call agent turn holding the session lock —
+        # end_session would queue behind it, so wait for the round to
+        # close (the Approve button unmounts) before wrapping up
+        approve.wait_for(state="detached", timeout=120000)
+        time.sleep(3)
 
         beat(sm, "Committed: points + comment written back to Jira", 3.5)
+
+        # ---- wrap-up ---- SM ends the session; everyone lands on the
+        # celebration screen (attendance, superlatives, Pilot's
+        # farewell). The modal's note is optional — leaving it blank
+        # still gets the LLM/fallback line.
+        beat(sm, "End the session — Pilot writes the send-off", 2)
+        sm.get_by_role("button", name="End session").first.click()
+        modal = sm.locator("div.fixed.inset-0")
+        modal.get_by_placeholder(
+            re.compile("Great sprint planning")).fill(
+            "crisp estimates team — see you at standup")
+        modal.get_by_role("button", name="End session").click()
+        # farewell is an LLM call (bounded) + broadcast + render
+        sm.get_by_text("With thanks to").wait_for(timeout=30000)
+        beat(sm, "The wrap-up — credits, superlatives, Pilot's farewell", 6)
+
         beat(sm, "Local Llama · Real Jira · docker compose up", 4)
         beat(sm, "github.com/agentmonger/PokerPilot", 3)
     finally:
