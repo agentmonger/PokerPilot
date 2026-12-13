@@ -51,3 +51,6 @@ PRIVATE-*.md
 # Tool-specific local config (machine paths)
 .devin/
 .vscode/
+
+# raw demo recordings (assembled assets live in docs/)
+demo-take/

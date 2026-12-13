@@ -12,7 +12,10 @@ edits for review, weighs the vote spread, and proposes a consensus
 estimate. A human Scrum Master keeps final say; approved estimates and
 field edits are written back to Jira.
 
-<!-- DEMO GIF — record the 90-second flow with docs/demo-script.md -->
+![PokerPilot demo — search backlog, discuss, review edits, vote, agent proposes, commit](docs/demo.gif)
+
+*Demo mode — a local Llama 3.1 agent facilitates the whole round, from
+backlog search to an approved estimate written back to Jira.*
 
 ## Why
 
