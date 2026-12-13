@@ -591,3 +591,91 @@ describe('round browsing', () => {
     expect(screen.queryByText(/Viewing SCRUM-2/)).toBeNull()
   })
 })
+
+describe('join cues', () => {
+  it('a newcomer triggers the toast and a chip pulse', async () => {
+    const ws = await joinAndEnter('boss')
+    // first roster = baseline — nobody toasts the people already there
+    pushState(
+      ws,
+      state({
+        participants: [
+          { name: 'boss', is_scrum_master: true },
+          { name: 'dev', is_scrum_master: false },
+        ],
+      })
+    )
+    expect(screen.queryByText(/joined$/)).toBeNull()
+
+    pushState(
+      ws,
+      state({
+        participants: [
+          { name: 'boss', is_scrum_master: true },
+          { name: 'dev', is_scrum_master: false },
+          { name: 'sam', is_scrum_master: false },
+        ],
+      })
+    )
+    expect(screen.getByText('sam joined')).toBeTruthy()
+  })
+
+  it('a knock toasts only for the SM — voters never hear the door', async () => {
+    const sm = await joinAndEnter('boss')
+    pushState(
+      sm,
+      state({
+        participants: [{ name: 'boss', is_scrum_master: true }],
+        pending: [],
+      })
+    )
+    pushState(
+      sm,
+      state({
+        participants: [{ name: 'boss', is_scrum_master: true }],
+        pending: ['sam'],
+      })
+    )
+    expect(screen.getByText('sam wants to join')).toBeTruthy()
+    cleanup()
+    sessionStorage.clear() // else the next Room replays boss's join
+
+    const voter = await joinAndEnter('dev')
+    pushState(
+      voter,
+      state({
+        participants: [
+          { name: 'boss', is_scrum_master: true },
+          { name: 'dev', is_scrum_master: false },
+        ],
+        pending: [],
+      })
+    )
+    pushState(
+      voter,
+      state({
+        participants: [
+          { name: 'boss', is_scrum_master: true },
+          { name: 'dev', is_scrum_master: false },
+        ],
+        pending: ['sam'],
+      })
+    )
+    expect(screen.queryByText('sam wants to join')).toBeNull()
+  })
+
+  it('my own name never toasts — and arrivals before my baseline are silent', async () => {
+    const ws = await joinAndEnter('dev')
+    // I arrive into a roster that already has people — no toast for any
+    pushState(
+      ws,
+      state({
+        participants: [
+          { name: 'boss', is_scrum_master: true },
+          { name: 'dev', is_scrum_master: false },
+        ],
+      })
+    )
+    expect(screen.queryByText(/joined$/)).toBeNull()
+  })
+})

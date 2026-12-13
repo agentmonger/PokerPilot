@@ -1,9 +1,11 @@
 // Copyright (C) 2026 PokerPilot contributors
 // SPDX-License-Identifier: AGPL-3.0-only
+import { useState } from 'react'
 import type { SessionState } from '../types'
 import { looksLikeJQL } from '../lib/jql'
 import type { Send, SessionStats } from '../lib/session'
 import VoiceBar from './VoiceBar'
+import EndSessionModal from './EndSessionModal'
 
 // preset JQL for the in-session search — '' = the configured default
 const PRESETS: { label: string; jql: string }[] = [
@@ -50,6 +52,10 @@ export default function SessionHeader({
   onSearch: (text: string, ask?: boolean) => void
   onError: (m: string) => void
 }) {
+  // ending the room closes it for EVERYONE — a modal stops the
+  // click-and-go SM and spells out what wraps before it's gone
+  const [showEnd, setShowEnd] = useState(false)
+
   // sticky toolbar — session header, stats, banners and the SM's
   // search stay pinned while the bucket scrolls beneath them
   return (
@@ -94,8 +100,29 @@ export default function SessionHeader({
           >
             ← Leave
           </button>
+          {isSM && (
+            <button
+              onClick={() => setShowEnd(true)}
+              title="End the session for everyone — shows the wrap-up"
+              className="text-sm text-rose-400/80 hover:text-rose-300"
+            >
+              End session
+            </button>
+          )}
         </div>
       </div>
+
+      {showEnd && (
+        <EndSessionModal
+          participants={state?.participants.length ?? 0}
+          stats={stats}
+          onConfirm={(note) => {
+            setShowEnd(false)
+            send({ action: 'end_session', text: note || undefined })
+          }}
+          onClose={() => setShowEnd(false)}
+        />
+      )}
 
       {/* session stats — compact headline: people, bucket, progress */}
       {state && stats && (

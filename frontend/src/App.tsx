@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { createSession } from './api'
 import { parseSessionId } from './lib/session'
 import Room from './components/Room'
+import FloatingBackdrop from './components/FloatingBackdrop'
 
 export default function App() {
   const [sessionId, setSessionId] = useState<string | null>(
@@ -43,14 +44,35 @@ export default function App() {
   }
 
   return (
-    <div className="mx-auto max-w-md px-6 py-24">
+    <div className="relative mx-auto max-w-md px-6 py-24">
+      {/* drifting card values behind the entry form — faint enough to
+          read as texture, themed enough to be recognizable */}
+      <FloatingBackdrop />
       <header className="mb-8 text-center">
         <h1 className="text-3xl font-bold tracking-tight">PokerPilot</h1>
         <p className="mt-2 text-slate-400">
-          AI Scrum Master — create a session, search your Jira backlog
-          inside it, and share the invite link. The team estimates each
-          ticket together, one round at a time.
+          Meet <span className="font-semibold text-indigo-300">Pilot</span> — your
+          AI Scrum Master. Create a session, point it at your Jira
+          backlog, and share the invite link. Pilot runs each round,
+          discusses the votes, proposes ticket updates, and writes the
+          wrap-up.
         </p>
+        <div className="mt-4 flex flex-wrap justify-center gap-2">
+          {[
+            'Searches your Jira backlog',
+            'Runs every round',
+            'Talks back — voice included',
+            'Proposes ticket updates',
+            'Writes the wrap-up',
+          ].map((c) => (
+            <span
+              key={c}
+              className="rounded-full border border-slate-700 bg-slate-900/60 px-3 py-1 text-xs text-slate-400"
+            >
+              {c}
+            </span>
+          ))}
+        </div>
       </header>
       {error && (
         <div className="mb-4 rounded-lg border border-red-800 bg-red-950/50 p-3 text-sm text-red-300">

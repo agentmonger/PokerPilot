@@ -1,7 +1,7 @@
 // Copyright (C) 2026 PokerPilot contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useEffect, useRef } from 'react'
-import type { Send } from '../lib/session'
+import { AGENT, type Send } from '../lib/session'
 import VoiceBar from './VoiceBar'
 
 export default function ChatPanel({
@@ -96,6 +96,9 @@ export default function ChatPanel({
                   <span className="text-slate-200">{q[2]}</span>
                 </div>
                 <div className="whitespace-pre-wrap rounded-lg bg-slate-800/70 p-2 text-sm text-slate-200">
+                  <span className="mb-1 block text-xs font-semibold text-indigo-400">
+                    {AGENT.emoji} {AGENT.name}
+                  </span>
                   {q[3]}
                 </div>
               </div>
@@ -106,6 +109,9 @@ export default function ChatPanel({
               key={i}
               className="whitespace-pre-wrap rounded-lg bg-slate-800/70 p-2 text-sm text-slate-200"
             >
+              <span className="mb-1 block text-xs font-semibold text-indigo-400">
+                {AGENT.emoji} {AGENT.name}
+              </span>
               {m}
             </div>
           )

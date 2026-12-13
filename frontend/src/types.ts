@@ -92,8 +92,12 @@ export interface ServerMessage {
     | 'joined'
     | 'reviewed'
     | 'changes_applied'
+    | 'session_ended'
   state?: SessionState
   message?: string
+  // session_ended carries everyone who joined during the session —
+  // leavers get credit on the wrap-up screen too
+  names?: string[]
 }
 
 export const FIBONACCI_DECK = [1, 2, 3, 5, 8, 13, 21]

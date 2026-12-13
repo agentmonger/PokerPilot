@@ -80,4 +80,16 @@ describe('App routing', () => {
     render(<App />)
     expect(screen.getByText('Join session fromurl')).toBeTruthy()
   })
+
+  it('entry screens wear the drifting-card backdrop', () => {
+    render(<App />)
+    // home — deck values float behind the form (aria-hidden texture)
+    expect(document.querySelector('[aria-hidden]')).toBeTruthy()
+    cleanup()
+    // the join screen carries it too — the invite link IS the product's
+    // front door for teammates
+    window.history.replaceState(null, '', '/?session=zz99')
+    render(<App />)
+    expect(document.querySelector('[aria-hidden]')).toBeTruthy()
+  })
 })

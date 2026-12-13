@@ -200,3 +200,123 @@ describe('commentDraftKey', () => {
     expect(commentDraftKey(a)).not.toBe(commentDraftKey(b))
   })
 })
+
+// ---- wrap-up dynamics ---------------------------------------------------
+
+import {
+  currentSeason,
+  farewellHeadline,
+  floatSpots,
+  sessionSuperlatives,
+} from '../src/lib/session'
+
+describe('farewellHeadline', () => {
+  it('is deterministic per session id — same room, same send-off', () => {
+    expect(farewellHeadline('abc123')).toBe(farewellHeadline('abc123'))
+  })
+
+  it('varies across sessions and always picks a real farewell', () => {
+    const heads = new Set(
+      [
+        'alpha', 'bravo', 'charlie-7', 'd', 'echo-echo', 'foxtrot99',
+        'g', 'hotel-room',
+      ].map(farewellHeadline)
+    )
+    expect(heads.size).toBeGreaterThan(1) // not a constant string
+    for (const h of heads) expect(h.length).toBeGreaterThan(3)
+  })
+})
+
+describe('sessionSuperlatives', () => {
+  const voted = (
+    key: string,
+    votes: Record<string, number>
+  ): RoundState => round({ ticket_key: key, votes })
+
+  it('empty session → no superlatives', () => {
+    expect(sessionSuperlatives(state())).toEqual([])
+  })
+
+  it('one voter → no optimist/skeptic comparison', () => {
+    const s = sessionSuperlatives(
+      state({ rounds: { 'K-1': voted('K-1', { dev: 5 }) } })
+    )
+    expect(s).toEqual([])
+  })
+
+  it('two voters → optimist + skeptic from averages', () => {
+    const s = sessionSuperlatives(
+      state({
+        rounds: {
+          'K-1': voted('K-1', { dev: 8, sam: 2 }),
+          'K-2': voted('K-2', { dev: 13, sam: 3 }),
+        },
+      })
+    )
+    expect(s).toContainEqual({ title: 'Most optimistic', name: 'dev' })
+    expect(s).toContainEqual({ title: 'The skeptic', name: 'sam' })
+  })
+
+  it('biggest debate appears only on a wide spread (>=5)', () => {
+    const narrow = sessionSuperlatives(
+      state({
+        rounds: {
+          'K-1': voted('K-1', { dev: 5, sam: 3 }), // spread 2
+          'K-2': voted('K-2', { dev: 8, sam: 5 }), // spread 3
+        },
+      })
+    )
+    expect(narrow.find((s) => s.title === 'Biggest debate')).toBeUndefined()
+
+    const wide = sessionSuperlatives(
+      state({
+        rounds: {
+          'K-1': voted('K-1', { dev: 2, sam: 13 }), // spread 11
+          'K-2': voted('K-2', { dev: 5, sam: 8 }),
+        },
+      })
+    )
+    expect(wide).toContainEqual({
+      title: 'Biggest debate',
+      name: 'K-1',
+    })
+  })
+
+  it('same voter twice → no skeptic (tied averages collapse)', () => {
+    const s = sessionSuperlatives(
+      state({ rounds: { 'K-1': voted('K-1', { dev: 5, sam: 5 }) } })
+    )
+    expect(s.find((x) => x.title === 'The skeptic')).toBeUndefined()
+    expect(s.find((x) => x.title === 'Most optimistic')).toBeTruthy()
+  })
+})
+
+describe('floatSpots', () => {
+  it('edgesOnly keeps every spot out of the center content column', () => {
+    for (const s of floatSpots(['1', '2', '3', '5', '8', '13', '21', '?', '☕'], 3, true)) {
+      const inCenter = s.left >= 25 && s.left <= 75 && s.top >= 15 && s.top <= 85
+      expect(inCenter).toBe(false)
+    }
+  })
+
+  it('default mode scatters anywhere — the celebration fills the screen', () => {
+    const spots = floatSpots(['a', 'b'])
+    expect(spots.length).toBe(6)
+    expect(spots.some((s) => s.left >= 25 && s.left <= 75)).toBe(true)
+  })
+})
+
+describe('currentSeason', () => {
+  const season = (m: number) =>
+    currentSeason(new Date(2026, m, 15))
+  it('maps months to seasons on the right boundaries', () => {
+    expect(season(0)).toBe('winter') // Jan
+    expect(season(11)).toBe('winter') // Dec wraps the year
+    expect(season(2)).toBe('spring') // Mar
+    expect(season(4)).toBe('spring') // May — boundary
+    expect(season(5)).toBe('summer') // Jun — boundary
+    expect(season(7)).toBe('summer') // Aug — boundary
+    expect(season(8)).toBe('autumn') // Sep — boundary
+    expect(season(10)).toBe('autumn') // Nov
+  })
+})

@@ -5,8 +5,11 @@ import type { RoundState, ServerMessage, SessionState, Ticket } from '../types'
 import { getTicket } from '../api'
 import { useAgentVoice } from '../hooks/useAgentVoice'
 import {
+  AGENT,
   commentDraftKey,
+  farewellHeadline,
   sessionStats,
+  sessionSuperlatives,
 } from '../lib/session'
 import SessionHeader from './SessionHeader'
 import TicketList from './TicketList'
@@ -16,6 +19,8 @@ import SessionSummary from './SessionSummary'
 import ChatPanel from './ChatPanel'
 import PeekModal from './PeekModal'
 import ReviewModal from './ReviewModal'
+import SessionComplete from './SessionComplete'
+import FloatingBackdrop from './FloatingBackdrop'
 
 export default function Room({
   sessionId,
@@ -37,6 +42,24 @@ export default function Room({
   const [pm, setPm] = useState(false) // chat → private 1:1 with the facilitator
   const [error, setError] = useState<string | null>(null)
   const [wsDead, setWsDead] = useState(false)
+  // SM ended the room — the wrap-up screen replaces the whole room;
+  // names = everyone who took part during its life, message = the
+  // facilitator's farewell grounded in what the session actually did
+  const [ended, setEnded] = useState<{
+    names: string[]
+    message: string | null
+  } | null>(null)
+  // join cue — toast (+ roster-chip pulse on admission) when someone
+  // arrives. Detected by diffing roster AND pending list across state
+  // broadcasts, so no server change; the FIRST snapshot is the baseline
+  // (joining mid-session doesn't toast everyone already there/waiting)
+  const [joinCue, setJoinCue] = useState<{
+    text: string
+    names: string[] // admitted names — drives the roster-chip pulse
+    key: number
+  } | null>(null)
+  const seenRosterRef = useRef<Set<string> | null>(null)
+  const seenPendingRef = useRef<Set<string> | null>(null)
   const [whispers, setWhispers] = useState<string[]>([])
   const [tts, setTts] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -74,6 +97,10 @@ export default function Room({
     isSM: boolean
     uid: string
   } | null>(null)
+  // the socket's 4405 close arrives after the session_ended event —
+  // the ref tells onclose the celebration already won, so it must not
+  // stomp it with the dead-session screen
+  const endedRef = useRef(false)
 
   // WebSocket lifecycle — reconnects with bounded backoff; a dropped
   // socket (backend restart, flaky network) used to blackhole sends and
@@ -152,7 +179,57 @@ export default function Room({
         if (msg.event === 'changes_applied' && msg.message) {
           setApplyResult(msg.message)
         }
+        // SM ended the room — the wrap-up carries the attendance list;
+        // the socket's 4405 close lands right after this
+        if (msg.event === 'session_ended') {
+          endedRef.current = true
+          setEnded({
+            names: msg.names ?? [],
+            message: msg.message ?? null,
+          })
+        }
         if (msg.state) {
+          const me = joinRef.current?.name
+          const roster = new Set(
+            msg.state.participants.map((p) => p.name)
+          )
+          const seen = seenRosterRef.current
+          if (seen === null) {
+            seenRosterRef.current = roster // first snapshot = baseline
+            seenPendingRef.current = new Set(msg.state.pending)
+          } else {
+            const fresh = msg.state.participants.filter(
+              (p) => !seen.has(p.name) && p.name !== me
+            )
+            const seenPend = seenPendingRef.current ?? new Set<string>()
+            // knocking — a new pending name toasts ONLY for the SM, the
+            // one who can let them in; voters don't hear the door.
+            // Role read from THIS broadcast — not render state, which
+            // lags a mid-session hand-off by one update
+            const iAmSM = msg.state.participants.some(
+              (p) => p.name === me && p.is_scrum_master
+            )
+            const knocks = iAmSM
+              ? msg.state.pending.filter((n) => !seenPend.has(n))
+              : []
+            // one cue per broadcast — a join and a knock landing in
+            // the same update merge instead of overwriting each other
+            const lines = [
+              fresh.length
+                ? `${fresh.map((p) => p.name).join(', ')} joined`
+                : '',
+              knocks.length ? `${knocks.join(', ')} wants to join` : '',
+            ].filter(Boolean)
+            if (lines.length) {
+              setJoinCue({
+                text: lines.join(' · '),
+                names: fresh.map((p) => p.name),
+                key: Date.now(),
+              })
+            }
+            seenRosterRef.current = roster
+            seenPendingRef.current = new Set(msg.state.pending)
+          }
           setState(msg.state)
           setAsking(false)
         }
@@ -167,14 +244,20 @@ export default function Room({
         // identity, and skip retrying when a newer socket already won
         if (wsRef.current === ws) wsRef.current = null
         else if (wsRef.current) return
-        if (e.code === 4404 || e.code === 4403) {
+        if (e.code === 4404 || e.code === 4403 || e.code === 4405) {
           sessionStorage.removeItem(`pokerpilot.join.${sessionId}`)
           joinRef.current = null
+          // the session_ended event already put the celebration up —
+          // a 4405 close then just seals it; only the never-admitted
+          // (late joiner on a finished room) need the dead screen
+          if (e.code === 4405 && endedRef.current) return
           setWsDead(true)
           setDeadMsg(
             e.code === 4403
               ? 'You were removed from the session by the Scrum Master.'
-              : 'This session is closed — ask your Scrum Master for a fresh invite link or session ID.'
+              : e.code === 4405
+                ? 'This session has ended — thanks for playing!'
+                : 'This session is closed — ask your Scrum Master for a fresh invite link or session ID.'
           )
           return
         }
@@ -302,6 +385,25 @@ export default function Room({
     (isCreator && joined)
   const stats = state ? sessionStats(state) : null
 
+  // the wrap-up replaces everything — whoever saw the session_ended
+  // event lands here; late joiners get the dead-session screen instead
+  if (ended) {
+    return (
+      <SessionComplete
+        headline={farewellHeadline(sessionId)}
+        names={ended.names}
+        message={ended.message}
+        stats={stats}
+        superlatives={state ? sessionSuperlatives(state) : []}
+        onLeave={() => {
+          sessionStorage.removeItem(`pokerpilot.join.${sessionId}`)
+          joinRef.current = null
+          onLeave()
+        }}
+      />
+    )
+  }
+
   if (!joined) {
     // a dead session (4404 gone / 4403 removed) — the form can't do
     // anything, so offer a way home instead of a disabled button
@@ -324,7 +426,10 @@ export default function Room({
       )
     }
     return (
-      <div className="mx-auto max-w-md px-6 py-24">
+      <div className="relative mx-auto max-w-md px-6 py-24">
+        {/* same brand backdrop as the home page — the invite link is
+            often a teammate's first sight of the product */}
+        <FloatingBackdrop />
         <h2 className="mb-6 text-2xl font-bold">Join session {sessionId}</h2>
         <input
           value={name}
@@ -373,6 +478,22 @@ export default function Room({
 
   return (
     <div className="mx-auto grid max-w-6xl grid-cols-1 gap-6 px-6 py-8 lg:grid-cols-3">
+      {/* join toast — slides up, holds ~2.5s, fades; the key remounts
+          it per arrival so back-to-back joins each get their beat */}
+      {joinCue && (
+        <div
+          key={joinCue.key}
+          className="pointer-events-none fixed bottom-6 left-1/2 z-40 -translate-x-1/2 animate-[pp-toast_3s_ease-in-out_forwards] rounded-full border border-indigo-700/60 bg-slate-900/95 px-4 py-1.5 text-sm text-indigo-200 shadow-lg shadow-indigo-950/40"
+          onAnimationEnd={() => setJoinCue(null)}
+        >
+          <style>{`@keyframes pp-toast {
+            0% { opacity: 0; transform: translate(-50%, 8px); }
+            10%, 80% { opacity: 1; transform: translate(-50%, 0); }
+            100% { opacity: 0; transform: translate(-50%, -6px); }
+          }`}</style>
+          {joinCue.text}
+        </div>
+      )}
       {/* left column: search, tickets, active round, participants, summary */}
       <div className="space-y-6 lg:col-span-2">
         <SessionHeader
@@ -435,6 +556,7 @@ export default function Room({
           myName={myName}
           round={round}
           roundIsActive={roundIsActive}
+          freshNames={joinCue?.names ?? []}
           send={send}
         />
 
@@ -452,7 +574,7 @@ export default function Room({
             ? `${round.ticket_key} — ${round.phase}${
                 round.closed ? ' (closed)' : ''
               }`
-            : 'Scrum Master Agent'
+            : `${AGENT.emoji} ${AGENT.name} — AI Scrum Master`
         }
         agentLog={round?.agent_log ?? state?.agent_log ?? []}
         whispers={whispers}
