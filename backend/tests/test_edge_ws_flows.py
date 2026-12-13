@@ -1,0 +1,433 @@
+"""Edge suite — ws flows the happy path never exercises: leaver
+completing a vote, delegate offers dying with disconnects, chat
+debounce batching, private-ask routing, submit_changes' mixed results,
+and RoomManager's idle eviction."""
+import asyncio
+import time
+
+import app.ws as ws_mod
+from app.models import SessionPhase, TicketChange
+from app.ws import RoomManager
+from conftest import (
+    FakeStore, FakeWS, admit_all, join_as, msg, run,
+    setup_round,
+)
+
+
+async def _three(meeting):
+    boss = await join_as(meeting, "boss", uid="u1", sm=True)
+    dev = await join_as(meeting, "dev", uid="u2")
+    sam = await join_as(meeting, "sam", uid="u3")
+    await admit_all(meeting, boss)
+    return boss, dev, sam
+
+
+def _change(**kw):
+    base = dict(
+        id="chg00001",
+        ticket_key="SCRUM-1",
+        field="description",
+        value="original value",
+        reason="r",
+    )
+    base.update(kw)
+    return TicketChange(**base)
+
+
+# ---------- leave / disconnect interactions ----------
+
+def test_leaver_was_last_pending_voter_reveals(meeting):
+    """The last pending voter disconnecting must complete the vote —
+    otherwise the room waits forever on someone who is gone."""
+    async def t():
+        boss, dev, sam = await _three(meeting)
+        rnd = await setup_round(meeting, boss)
+        await meeting.handle(dev, msg("vote", value=5))
+        await meeting.disconnect(sam)
+        assert rnd.state.phase == SessionPhase.REVEALED
+        assert rnd.state.votes == {"dev": 5}
+
+    run(t())
+
+
+def test_disconnect_clears_delegate_offer(meeting):
+    async def t():
+        boss, dev, sam = await _three(meeting)
+        await meeting.handle(boss, msg("delegate", name="dev"))
+        assert meeting.state.delegate_offer == "dev"
+        await meeting.disconnect(dev)
+        assert meeting.state.delegate_offer is None
+
+    run(t())
+
+
+def test_kick_clears_delegate_offer(meeting):
+    async def t():
+        boss, dev, sam = await _three(meeting)
+        await meeting.handle(boss, msg("delegate", name="dev"))
+        await meeting.handle(boss, msg("kick", name="dev"))
+        assert meeting.state.delegate_offer is None
+
+    run(t())
+
+
+# ---------- chat: debounce, private asks, log collection ----------
+
+def test_chat_debounce_batches_into_one_agent_turn(meeting, monkeypatch):
+    async def t():
+        monkeypatch.setenv("CHAT_DEBOUNCE_SEC", "0.01")
+        turns = []
+
+        def _step(state):
+            turns.append(state["messages"][-1].content)
+            return {"discussion": "ok", "messages": state["messages"]}
+
+        monkeypatch.setattr(ws_mod, "agent_step", _step)
+        boss = await join_as(meeting, "boss", uid="u1", sm=True)
+        dev = await join_as(meeting, "dev", uid="u2")
+        await admit_all(meeting, boss)
+        await setup_round(meeting, boss)
+        turns.clear()
+        await meeting.handle(dev, msg("chat", text="first"))
+        await meeting.handle(dev, msg("chat", text="second"))
+        await asyncio.sleep(0.1)
+        # two messages, ONE flush — both lines ride the same event
+        assert len(turns) == 1
+        assert "first" in turns[0] and "second" in turns[0]
+
+    run(t())
+
+
+def test_chat_lands_in_round_log_for_extraction(meeting, monkeypatch):
+    async def t():
+        monkeypatch.setenv("CHAT_DEBOUNCE_SEC", "0.01")
+        boss = await join_as(meeting, "boss", uid="u1", sm=True)
+        dev = await join_as(meeting, "dev", uid="u2")
+        await admit_all(meeting, boss)
+        rnd = await setup_round(meeting, boss)
+        await meeting.handle(dev, msg("chat", text="rename the title"))
+        await asyncio.sleep(0.1)
+        assert rnd._chat_log == ["dev: rename the title"]
+
+    run(t())
+
+
+def test_pm_prefix_routes_to_private_memory(meeting, monkeypatch):
+    """'/pm ...' must answer ONLY the asker — the reply never lands in
+    the shared agent log."""
+    async def t():
+        monkeypatch.setattr(
+            ws_mod,
+            "agent_step",
+            lambda s: {"discussion": "just for you", "messages": []},
+        )
+        boss, dev, sam = await _three(meeting)
+        dev.clear(); sam.clear(); boss.clear()
+        await meeting.handle(dev, msg("chat", text="/pm am I a voter?"))
+        whispers = dev.msgs("whisper")
+        assert whispers and "just for you" in whispers[0]["message"]
+        assert sam.msgs("whisper") == []
+        # nothing private leaks into the room log
+        assert all(
+            "just for you" not in m.get("message", "")
+            for m in sam.sent + boss.sent
+        )
+
+    run(t())
+
+
+def test_pm_flag_same_path_as_prefix(meeting, monkeypatch):
+    async def t():
+        monkeypatch.setattr(
+            ws_mod,
+            "agent_step",
+            lambda s: {"discussion": "answer", "messages": []},
+        )
+        boss, dev, sam = await _three(meeting)
+        dev.clear()
+        await meeting.handle(
+            dev, msg("chat", text="private q", pm=True)
+        )
+        assert dev.msgs("whisper")
+
+    run(t())
+
+
+def test_pm_before_join_errors(meeting):
+    async def t():
+        anon = FakeWS()
+        await meeting.connect(anon)
+        await meeting.handle(anon, msg("chat", text="hi", pm=True))
+        assert anon.errors()
+
+    run(t())
+
+
+def test_chat_log_caps_at_300(meeting, monkeypatch):
+    async def t():
+        boss = await join_as(meeting, "boss", uid="u1", sm=True)
+        rnd = await setup_round(meeting, boss)
+        rnd._chat_log.extend(f"dev: line {i}" for i in range(310))
+        monkeypatch.setenv("CHAT_DEBOUNCE_SEC", "0.01")
+        await meeting.handle(boss, msg("chat", text="one more"))
+        await asyncio.sleep(0.1)
+        assert len(rnd._chat_log) == 300
+        assert rnd._chat_log[-1].endswith("one more")
+
+    run(t())
+
+
+# ---------- submit_changes edges ----------
+
+async def _round_with_changes(meeting, changes):
+    boss = await join_as(meeting, "boss", uid="u1", sm=True)
+    await setup_round(meeting, boss)
+    meeting._queue_changes([c.model_dump() for c in changes])
+    return boss
+
+
+def test_submit_changes_skips_unknown_ids(meeting):
+    async def t():
+        boss = await _round_with_changes(meeting, [_change(id="real1")])
+        boss.clear()
+        await meeting.handle(
+            boss,
+            msg(
+                "submit_changes",
+                values={"real1": "edited", "ghost": "x"},
+                dropped=["also-ghost"],
+            ),
+        )
+        # only the real change wrote; ghosts are ignored, not fatal
+        assert meeting._store.field_updates == [
+            ("SCRUM-1", "description", "edited")
+        ]
+        assert meeting.state.proposed_changes == []
+
+    run(t())
+
+
+def test_submit_changes_empty_value_keeps_original(meeting):
+    async def t():
+        boss = await _round_with_changes(meeting, [_change(id="c1")])
+        await meeting.handle(
+            boss, msg("submit_changes", values={"c1": "   "})
+        )
+        # whitespace = "use the agent's value", not "clear the field"
+        assert meeting._store.field_updates == [
+            ("SCRUM-1", "description", "original value")
+        ]
+
+    run(t())
+
+
+def test_submit_changes_polish_failure_writes_raw(meeting, monkeypatch):
+    async def t():
+        monkeypatch.setattr(
+            ws_mod,
+            "polish_field_updates",
+            lambda *a, **k: (_ for _ in ()).throw(RuntimeError("llm down")),
+        )
+        boss = await _round_with_changes(meeting, [_change(id="c1")])
+        await meeting.handle(
+            boss, msg("submit_changes", values={"c1": "raw text"})
+        )
+        # the cleanup pass never blocks the SM's write
+        assert meeting._store.field_updates == [
+            ("SCRUM-1", "description", "raw text")
+        ]
+
+    run(t())
+
+
+def test_submit_changes_reports_partial_failure(meeting, monkeypatch):
+    async def t():
+        monkeypatch.setattr(
+            ws_mod, "polish_field_updates", lambda k, v: v
+        )
+        boss = await _round_with_changes(
+            meeting, [_change(id="c1", field="summary")]
+        )
+        meeting._store.update_field = lambda k, f, v: False
+        boss.clear()
+        await meeting.handle(
+            boss, msg("submit_changes", values={"c1": "x"})
+        )
+        applied = boss.msgs("changes_applied")
+        assert applied and "Could not write" in applied[0]["message"]
+
+    run(t())
+
+
+def test_submit_changes_all_dropped(meeting):
+    async def t():
+        boss = await _round_with_changes(
+            meeting, [_change(id="c1"), _change(id="c2", field="summary")]
+        )
+        boss.clear()
+        await meeting.handle(
+            boss, msg("submit_changes", dropped=["c1", "c2"])
+        )
+        assert meeting._store.field_updates == []
+        assert meeting.state.proposed_changes == []
+        applied = boss.msgs("changes_applied")
+        assert "Rejected 2" in applied[0]["message"]
+
+    run(t())
+
+
+def test_submit_changes_untouched_proposals_stay_queued(meeting):
+    """Submitting SOME ids leaves the rest in the review queue."""
+    async def t():
+        boss = await _round_with_changes(
+            meeting,
+            [
+                _change(id="c1"),
+                _change(id="c2", ticket_key="SCRUM-2", field="summary"),
+            ],
+        )
+        await meeting.handle(
+            boss, msg("submit_changes", values={"c1": "done"})
+        )
+        assert [c.id for c in meeting.state.proposed_changes] == ["c2"]
+
+    run(t())
+
+
+def test_submit_changes_marks_settled(meeting):
+    async def t():
+        boss = await _round_with_changes(meeting, [_change(id="c1")])
+        await meeting.handle(
+            boss, msg("submit_changes", values={"c1": "x"})
+        )
+        assert ("SCRUM-1", "description") in meeting._settled_changes
+
+    run(t())
+
+
+# ---------- approve / adjust / pick edges ----------
+
+def test_approve_in_wrong_phase_is_noop(meeting):
+    async def t():
+        boss = await join_as(meeting, "boss", uid="u1", sm=True)
+        rnd = await setup_round(meeting, boss)  # VOTING, not PROPOSED
+        boss.clear()
+        await meeting.handle(boss, msg("approve"))
+        assert boss.sent == []  # silent no-op, not an error
+        assert not rnd.state.committed
+
+    run(t())
+
+
+def test_adjust_non_fibonacci_rejected(meeting):
+    async def t():
+        boss = await join_as(meeting, "boss", uid="u1", sm=True)
+        rnd = await setup_round(meeting, boss)
+        rnd.state.phase = SessionPhase.PROPOSED
+        rnd.state.proposed_points = 5
+        boss.clear()
+        await meeting.handle(boss, msg("adjust", value=7))
+        assert boss.errors()
+        assert rnd.state.phase == SessionPhase.PROPOSED
+
+    run(t())
+
+
+def test_approve_commits_and_broadcasts(meeting, monkeypatch):
+    async def t():
+        monkeypatch.setattr(
+            ws_mod,
+            "agent_step",
+            lambda s: {
+                "discussion": "committed",
+                "committed_points": 5,
+                "messages": [],
+            },
+        )
+        boss = await join_as(meeting, "boss", uid="u1", sm=True)
+        rnd = await setup_round(meeting, boss)
+        rnd.state.phase = SessionPhase.PROPOSED
+        rnd.state.proposed_points = 5
+        boss.clear()
+        await meeting.handle(boss, msg("approve"))
+        assert rnd.state.committed
+        assert rnd.state.phase == SessionPhase.COMMITTED
+        committed = [m for m in boss.sent if m.get("event") == "committed"]
+        assert committed and "5 SP" in committed[0]["message"]
+
+    run(t())
+
+
+def test_pick_same_round_is_noop(meeting):
+    async def t():
+        boss = await join_as(meeting, "boss", uid="u1", sm=True)
+        await meeting.handle(boss, msg("search", text="x"))
+        await meeting.handle(boss, msg("pick", key="SCRUM-1"))
+        boss.clear()
+        await meeting.handle(boss, msg("pick", key="SCRUM-1"))
+        assert boss.sent == []  # already active — no re-present, no state
+
+    run(t())
+
+
+def test_pick_unknown_ticket_errors(meeting):
+    async def t():
+        boss = await join_as(meeting, "boss", uid="u1", sm=True)
+        await meeting.handle(boss, msg("pick", key="NOPE-99"))
+        assert boss.errors()
+        assert meeting.state.active_ticket is None
+
+    run(t())
+
+
+def test_close_with_no_round_is_noop(meeting):
+    async def t():
+        boss = await join_as(meeting, "boss", uid="u1", sm=True)
+        boss.clear()
+        await meeting.handle(boss, msg("close"))
+        assert boss.sent == []
+
+    run(t())
+
+
+# ---------- RoomManager ----------
+
+def test_room_manager_create_get_and_ids():
+    mgr = RoomManager(FakeStore())
+    room = mgr.create()
+    assert mgr.get(room.state.session_id) is room
+    assert mgr.get("missing") is None
+    # url-safe id — invites travel as ?session= links
+    sid = room.state.session_id
+    assert len(sid) >= 10 and all(
+        c.isalnum() or c in "-_" for c in sid
+    )
+
+
+def test_room_manager_evicts_idle_room(monkeypatch):
+    monkeypatch.setenv("ROOM_TTL_HOURS", "1")
+    mgr = RoomManager(FakeStore())
+    old = mgr.create()
+    old._last_active = time.time() - 2 * 3600  # idle > TTL, empty room
+    fresh = mgr.create()
+    assert mgr.get(old.state.session_id) is None
+    assert mgr.get(fresh.state.session_id) is fresh
+
+
+def test_room_manager_keeps_connected_room(monkeypatch):
+    """A room with live sockets is never evicted, however stale."""
+    monkeypatch.setenv("ROOM_TTL_HOURS", "1")
+    mgr = RoomManager(FakeStore())
+    room = mgr.create()
+    room._connections[FakeWS()] = "dev"
+    room._last_active = time.time() - 10 * 3600
+    mgr.create()
+    assert mgr.get(room.state.session_id) is room
+
+
+def test_room_manager_keeps_young_empty_room(monkeypatch):
+    monkeypatch.setenv("ROOM_TTL_HOURS", "24")
+    mgr = RoomManager(FakeStore())
+    room = mgr.create()  # just created — no connections yet, but fresh
+    mgr.create()
+    assert mgr.get(room.state.session_id) is room
