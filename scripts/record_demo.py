@@ -8,7 +8,8 @@ Restart the backend first — DemoStore persists writes across sessions,
 so a stale store leaks prior takes' edits into the recording.
 PP_DEMO_URL overrides the frontend origin (e.g. :8080 for compose).
 
-Two browser contexts: SM (recorded, with captions) + dev (actions only).
+Four browser contexts: SM (recorded, with captions) + three voters
+(dev, sam, edge) with distinct votes for a real spread.
 LLM beats get generous waits; dead time is trimmed in post.
 """
 import os
@@ -54,8 +55,12 @@ def run():
         record_video_size={"width": W, "height": H},
     )
     dev_ctx = browser.new_context(viewport={"width": W, "height": H})
+    sam_ctx = browser.new_context(viewport={"width": W, "height": H})
+    edge_ctx = browser.new_context(viewport={"width": W, "height": H})
     sm = sm_ctx.new_page()
     dev = dev_ctx.new_page()
+    sam = sam_ctx.new_page()
+    edge = edge_ctx.new_page()
 
     try:
         # ---- title ----
@@ -72,15 +77,16 @@ def run():
             re.compile("Plain English or JQL")).wait_for(timeout=20000)
         time.sleep(1)
 
-        # ---- dev joins, SM approves ----
+        # ---- voters join, SM approves each ----
         beat(sm, "Share the invite link — joins wait for SM approval", 2)
-        dev.goto(sm.url)
-        dev.get_by_placeholder("Your name").fill("dev")
-        dev.get_by_role("button", name="Join").click()
-        sm.get_by_role("button", name="Accept").wait_for(timeout=20000)
-        time.sleep(1)
-        sm.get_by_role("button", name="Accept").click()
-        time.sleep(1.5)
+        for page, name in ((dev, "dev"), (sam, "sam"), (edge, "edge")):
+            page.goto(sm.url)
+            page.get_by_placeholder("Your name").fill(name)
+            page.get_by_role("button", name="Join").click()
+            accept = sm.get_by_role("button", name="Accept")
+            accept.wait_for(timeout=20000)
+            accept.click()
+            time.sleep(1.5)
 
         # ---- search ----
         beat(sm, "Pull tickets from Jira — JQL or plain English", 2)
@@ -101,6 +107,14 @@ def run():
             "change the title to 'Sign in with enterprise SSO (Okta)'")
         dev.get_by_placeholder(re.compile("Chat as")).press("Enter")
         time.sleep(14)
+        sam.get_by_placeholder(re.compile("Chat as")).fill(
+            "how does this work with our existing session handling?")
+        sam.get_by_placeholder(re.compile("Chat as")).press("Enter")
+        time.sleep(10)
+        edge.get_by_placeholder(re.compile("Chat as")).fill(
+            "does the login redirect need rate limiting?")
+        edge.get_by_placeholder(re.compile("Chat as")).press("Enter")
+        time.sleep(10)
         sm.get_by_placeholder(re.compile("Chat as")).fill(
             "does this cover Okta?")
         sm.get_by_placeholder(re.compile("Chat as")).press("Enter")
@@ -144,17 +158,39 @@ def run():
         # ---- estimate ----
         beat(sm, "Vote — the agent weighs spread + discussion, proposes", 2)
         sm.get_by_role("button", name=re.compile("stimat")).click()
-        # dev votes 5 — reveal fires when the team has voted
+        # spread of votes — reveal fires when the team has voted
         dev.get_by_role("button", name="5", exact=True).first.click()
+        sam.get_by_role("button", name="8", exact=True).first.click()
+        edge.get_by_role("button", name="3", exact=True).first.click()
         get_prop = sm.get_by_role("button", name="Get proposal")
         get_prop.wait_for(timeout=30000)
         time.sleep(3)
-        beat(sm, "Votes revealed — SM asks the agent for a proposal", 2)
-        get_prop.click()
 
-        # ---- approve ---- (proposal is an LLM turn)
+        # the agent asks voters to justify the spread — answer it, or it
+        # keeps discussing and never converges to a proposal
+        beat(sm, "Votes revealed — team explains the spread", 2)
+        dev.get_by_placeholder(re.compile("Chat as")).fill(
+            "5 — it's a standard Okta integration, nothing exotic")
+        dev.get_by_placeholder(re.compile("Chat as")).press("Enter")
+        time.sleep(6)
+        sam.get_by_placeholder(re.compile("Chat as")).fill(
+            "8 — enterprise SSO always has edge cases: IdP config, "
+            "JIT provisioning")
+        sam.get_by_placeholder(re.compile("Chat as")).press("Enter")
+        time.sleep(6)
+        edge.get_by_placeholder(re.compile("Chat as")).fill(
+            "3 — from QA it's just happy-path login flows to test")
+        edge.get_by_placeholder(re.compile("Chat as")).press("Enter")
+        time.sleep(25)  # agent digests the reasoning (LLM turn)
+
+        beat(sm, "SM asks the agent for a proposal", 2)
+        if get_prop.is_visible():
+            get_prop.click()
+
+        # ---- approve ---- (proposal is a multi-call ReAct loop —
+        # grows with roster size + discussion history)
         approve = sm.get_by_role("button", name=re.compile(r"Approve \d+ SP"))
-        approve.wait_for(timeout=120000)
+        approve.wait_for(timeout=240000)
         beat(sm, "Agent proposed — SM keeps final say", 2.5)
         approve.click()
         time.sleep(8)
@@ -163,10 +199,8 @@ def run():
         beat(sm, "Local Llama · Real Jira · docker compose up", 4)
         beat(sm, "github.com/agentmonger/PokerPilot", 3)
     finally:
-        sm.close()
-        sm_ctx.close()
-        dev.close()
-        dev_ctx.close()
+        for ctx in (sm_ctx, dev_ctx, sam_ctx, edge_ctx):
+            ctx.close()
         browser.close()
         pw.stop()
 
