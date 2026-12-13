@@ -42,11 +42,6 @@ class FakeWS:
     def msgs(self, event: str) -> list[dict]:
         return [m for m in self.sent if m.get("event") == event]
 
-    def last_state(self) -> dict:
-        states = self.msgs("state")
-        assert states, "no state message received"
-        return states[-1]["state"]
-
     def errors(self) -> list[str]:
         return [m["message"] for m in self.msgs("error")]
 
@@ -104,12 +99,6 @@ class FakeStore:
         t = self._tickets.get(key)
         if t:
             t.comments.append(body)
-        return t
-
-    def set_assignee(self, key: str, assignee: str) -> Optional[Ticket]:
-        t = self._tickets.get(key)
-        if t:
-            t.assignee = assignee
         return t
 
 

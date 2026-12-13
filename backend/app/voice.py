@@ -63,15 +63,23 @@ def transcribe(path: str) -> str:
     return " ".join(s.text.strip() for s in segments).strip()
 
 
+# unauthenticated endpoint — bound the upload so one POST can't
+# swallow memory/disk; nginx enforces the same ceiling in prod
+_MAX_AUDIO_BYTES = 20 * 1024 * 1024
+
+
 @router.post("/api/transcribe")
 async def transcribe_audio(audio: UploadFile = File(...)) -> dict:
+    data = await audio.read(_MAX_AUDIO_BYTES + 1)
+    if len(data) > _MAX_AUDIO_BYTES:
+        raise HTTPException(413, "Audio too large — keep it under 20 MB.")
     suffix = os.path.splitext(audio.filename or "")[1] or ".webm"
     tmp_path = None
     try:
         with tempfile.NamedTemporaryFile(
             suffix=suffix, delete=False
         ) as tmp:
-            tmp.write(await audio.read())
+            tmp.write(data)
             tmp_path = tmp.name
         text = transcribe(tmp_path)
     finally:

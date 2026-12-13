@@ -217,8 +217,9 @@ class DemoStore:
                 "comment": " ".join(t.comments),
             }.get(field, "")
             return needle in hay.lower()
-        # field in (a, b, c)
-        if m := re.match(r'(\w+)\s+in\s*\(([^)]+)\)', clause, re.I):
+        # field in (a, b, c) — the ')' may already have been eaten by
+        # the grouping-paren strip above, so it's optional here
+        if m := re.match(r'(\w+)\s+in\s*\(([^)]+)\)?', clause, re.I):
             field = m.group(1).lower()
             vals = [v.strip().strip('"\'') for v in m.group(2).split(",")]
             return any(self._eq(t, field, v) for v in vals)
@@ -269,12 +270,6 @@ class DemoStore:
         t = self._tickets.get(key)
         if t:
             t.comments.append(body)
-        return self.get_ticket(key)
-
-    def set_assignee(self, key: str, assignee: str) -> Optional[Ticket]:
-        t = self._tickets.get(key)
-        if t:
-            t.assignee = assignee
         return self.get_ticket(key)
 
     def update_field(self, key: str, field: str, value: str) -> bool:

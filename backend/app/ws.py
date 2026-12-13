@@ -11,10 +11,11 @@ session keeps a summary of every covered ticket.
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import re
+import secrets
 import time
-import uuid
 from typing import Optional
 
 from fastapi import WebSocket
@@ -39,6 +40,17 @@ from app.models import (
     Ticket,
     TicketChange,
 )
+
+log = logging.getLogger(__name__)
+
+# ---- input + growth bounds ----------------------------------------------
+# Everything a client sends lands in state broadcasts; unbounded strings
+# would let one participant balloon every other client's payload.
+MAX_NAME_LEN = 40
+MAX_TEXT_LEN = 4000      # chat / field-change values
+MAX_QUERY_LEN = 500      # search text, ticket keys, change ids
+_LOG_CAP = 500           # agent_log entries kept + broadcast per event
+
 
 def _env_float(name: str, default: float) -> float:
     try:
@@ -72,6 +84,34 @@ def _vote_summary(rnd: "Round") -> str:
     """'edge=2, sam=5' — actual votes injected into agent events so the
     model analyzes REAL data instead of inventing a spread."""
     return ", ".join(f"{n}={v}" for n, v in rnd.state.votes.items())
+
+
+def _apply_field_to_ticket(ticket: Ticket, field: str, value: str) -> None:
+    """Mirror an approved Jira field write onto the in-memory ticket —
+    labels merge (the Jira write unions them), other fields replace.
+    Without this the agent reads the stale field and re-proposes the
+    same edit, and the peek view shows outdated data."""
+    if field == "labels":
+        ticket.labels = sorted(
+            set(
+                ticket.labels
+                + [s.strip() for s in value.split(",") if s.strip()]
+            )
+        )
+    else:
+        setattr(ticket, field, value)
+
+
+def _commit_comment_note(text: Optional[str]) -> str:
+    """msg.text = the SM's finalized comment from the review modal —
+    told verbatim so commit_estimate posts exactly what was signed."""
+    edited = (text or "").strip()
+    return (
+        f' The Scrum Master finalized the ticket comment — post it '
+        f'verbatim via commit_estimate: "{edited}"'
+        if edited
+        else ""
+    )
 
 
 class _AgentMemory:
@@ -233,6 +273,10 @@ class Round:
         if not text:
             return  # whisper-only turns produce no public message
         self.state.agent_log.append(text)
+        # the log rides every state broadcast — bound it so a long
+        # session can't grow each client's payload without limit
+        if len(self.state.agent_log) > _LOG_CAP:
+            del self.state.agent_log[:-_LOG_CAP]
         await self._meeting._broadcast(
             ServerMessage(
                 event="agent", message=text, state=self._meeting.state
@@ -285,6 +329,8 @@ class Meeting:
         # (ticket_key, field) pairs the SM already applied or rejected —
         # extraction re-runs must not resurrect a decided card
         self._settled_changes: set[tuple] = set()
+        # idle-room eviction reads this — updated on any activity
+        self._last_active = time.time()
 
     async def _agent_turn(self, text: str) -> dict:
         return await self._mem.turn(
@@ -335,9 +381,8 @@ class Meeting:
                 extract_ticket_changes, rnd._chat_log, rnd.ticket
             )
         except Exception:
-            import traceback
-
-            traceback.print_exc()
+            log.exception("field-edit extraction failed for %s",
+                          rnd.ticket.key)
             return
         if changes is None:
             # no usable answer — leave the cursor so Review can retry
@@ -389,8 +434,13 @@ class Meeting:
     # ---------- broadcast helpers ----------
 
     async def _broadcast(self, msg: ServerMessage) -> None:
+        """Push to ADMITTED participants only — sockets that connected
+        but never joined (or sit in the approval queue) get nothing:
+        session state carries Jira ticket data that isn't theirs."""
         dead: list[WebSocket] = []
-        for ws in self._connections:
+        for ws, name in self._connections.items():
+            if not name:
+                continue
             try:
                 await ws.send_text(msg.model_dump_json())
             except Exception:
@@ -403,10 +453,30 @@ class Meeting:
             ServerMessage(event="state", state=self.state)
         )
 
+    async def _send_error(self, ws: WebSocket, text: str) -> None:
+        await ws.send_text(
+            ServerMessage(event="error", message=text).model_dump_json()
+        )
+
+    async def _require_sm(
+        self, ws: WebSocket, action: str
+    ) -> Optional[str]:
+        """Caller's name if they're the Scrum Master — else sends the
+        standard denial and returns None so the caller bails."""
+        name = self._connections.get(ws, "")
+        if not self._is_sm(name):
+            await self._send_error(
+                ws, f"Only the Scrum Master can {action}."
+            )
+            return None
+        return name
+
     async def _line(self, text: str) -> None:
         """Session-level log line (joins, picks, closes) — deterministic,
         no LLM. The facilitator only speaks inside rounds."""
         self.state.agent_log.append(text)
+        if len(self.state.agent_log) > _LOG_CAP:
+            del self.state.agent_log[:-_LOG_CAP]
         await self._broadcast(
             ServerMessage(event="agent", message=text, state=self.state)
         )
@@ -433,13 +503,16 @@ class Meeting:
     # ---------- connection lifecycle ----------
 
     async def connect(self, ws: WebSocket) -> None:
+        # nothing is pushed here — a socket that never joins (or waits
+        # in the approval queue) must not see session state; _broadcast
+        # skips unnamed sockets, so the first data a client receives is
+        # the state sent after their admission
         await ws.accept()
         self._connections[ws] = ""
-        await ws.send_text(
-            ServerMessage(event="state", state=self.state).model_dump_json()
-        )
+        self._last_active = time.time()
 
     async def disconnect(self, ws: WebSocket) -> None:
+        self._last_active = time.time()
         # a socket waiting on SM approval just drops off the queue
         req = self._pending.pop(ws, None)
         if req is not None:
@@ -499,6 +572,7 @@ class Meeting:
     # ---------- client actions ----------
 
     async def handle(self, ws: WebSocket, msg: ClientMessage) -> None:
+        self._last_active = time.time()
         async with self._lock:
             handler = {
                 "join": self._join,
@@ -526,10 +600,8 @@ class Meeting:
                 "submit_changes": self._submit_changes,
             }.get(msg.action)
             if handler is None:
-                await ws.send_text(
-                    ServerMessage(
-                        event="error", message=f"Unknown action: {msg.action}"
-                    ).model_dump_json()
+                await self._send_error(
+                    ws, f"Unknown action: {msg.action}"
                 )
                 return
             await handler(ws, msg)
@@ -545,10 +617,12 @@ class Meeting:
     async def _join(self, ws: WebSocket, msg: ClientMessage) -> None:
         name = (msg.name or "").strip()
         if not name:
-            await ws.send_text(
-                ServerMessage(
-                    event="error", message="Join requires a name."
-                ).model_dump_json()
+            await self._send_error(ws, "Join requires a name.")
+            return
+        if len(name) > MAX_NAME_LEN:
+            await self._send_error(
+                ws, f"Name too long — keep it under {MAX_NAME_LEN} "
+                "characters."
             )
             return
         existing = self._participant(name)
@@ -639,14 +713,8 @@ class Meeting:
     async def _approve_join(
         self, ws: WebSocket, msg: ClientMessage
     ) -> None:
-        name = self._connections.get(ws, "")
-        if not self._is_sm(name):
-            await ws.send_text(
-                ServerMessage(
-                    event="error",
-                    message="Only the Scrum Master admits joiners.",
-                ).model_dump_json()
-            )
+        name = await self._require_sm(ws, "admit joiners")
+        if name is None:
             return
         target = (msg.name or "").strip()
         sock, req = next(
@@ -654,10 +722,8 @@ class Meeting:
             (None, None),
         )
         if sock is None or req is None:
-            await ws.send_text(
-                ServerMessage(
-                    event="error", message=f"No pending join for {target}."
-                ).model_dump_json()
+            await self._send_error(
+                ws, f"No pending join for {target}."
             )
             return
         self._pending.pop(sock)
@@ -667,24 +733,16 @@ class Meeting:
     async def _deny_join(
         self, ws: WebSocket, msg: ClientMessage
     ) -> None:
-        name = self._connections.get(ws, "")
-        if not self._is_sm(name):
-            await ws.send_text(
-                ServerMessage(
-                    event="error",
-                    message="Only the Scrum Master admits joiners.",
-                ).model_dump_json()
-            )
+        name = await self._require_sm(ws, "admit joiners")
+        if name is None:
             return
         target = (msg.name or "").strip()
         sock = next(
             (s for s, r in self._pending.items() if r[0] == target), None
         )
         if sock is None:
-            await ws.send_text(
-                ServerMessage(
-                    event="error", message=f"No pending join for {target}."
-                ).model_dump_json()
+            await self._send_error(
+                ws, f"No pending join for {target}."
             )
             return
         self._pending.pop(sock)
@@ -696,6 +754,10 @@ class Meeting:
                     message="The Scrum Master declined your join.",
                 ).model_dump_json()
             )
+            # close the denied socket — it was never admitted, so it
+            # must not linger attached to the session (and its client
+            # shows "removed" rather than retrying)
+            await sock.close(code=4403)
         except Exception:
             pass
         await self._line(f"{target}'s join request was declined.")
@@ -709,22 +771,12 @@ class Meeting:
 
     async def _approve_change(self, ws: WebSocket, msg: ClientMessage) -> None:
         """SM approves a proposed ticket edit — writes it to Jira."""
-        name = self._connections.get(ws, "")
-        if not self._is_sm(name):
-            await ws.send_text(
-                ServerMessage(
-                    event="error",
-                    message="Only the Scrum Master approves changes.",
-                ).model_dump_json()
-            )
+        name = await self._require_sm(ws, "approve changes")
+        if name is None:
             return
         ch = self._find_change((msg.key or "").strip())
         if ch is None:
-            await ws.send_text(
-                ServerMessage(
-                    event="error", message="No such proposed change."
-                ).model_dump_json()
-            )
+            await self._send_error(ws, "No such proposed change.")
             return
         self.state.proposed_changes = [
             c for c in self.state.proposed_changes if c.id != ch.id
@@ -748,19 +800,7 @@ class Meeting:
                     if r.ticket.key == ch.ticket_key
                 ]
             ):
-                if ch.field == "labels":
-                    t.labels = sorted(
-                        set(
-                            t.labels
-                            + [
-                                s.strip()
-                                for s in value.split(",")
-                                if s.strip()
-                            ]
-                        )
-                    )
-                else:
-                    setattr(t, ch.field, value)
+                _apply_field_to_ticket(t, ch.field, value)
             await self._line(
                 f"{name} applied the {ch.field} update on {ch.ticket_key}."
             )
@@ -772,22 +812,12 @@ class Meeting:
 
     async def _reject_change(self, ws: WebSocket, msg: ClientMessage) -> None:
         """SM rejects a proposed ticket edit — drops it, no Jira write."""
-        name = self._connections.get(ws, "")
-        if not self._is_sm(name):
-            await ws.send_text(
-                ServerMessage(
-                    event="error",
-                    message="Only the Scrum Master rejects changes.",
-                ).model_dump_json()
-            )
+        name = await self._require_sm(ws, "reject changes")
+        if name is None:
             return
         ch = self._find_change((msg.key or "").strip())
         if ch is None:
-            await ws.send_text(
-                ServerMessage(
-                    event="error", message="No such proposed change."
-                ).model_dump_json()
-            )
+            await self._send_error(ws, "No such proposed change.")
             return
         self.state.proposed_changes = [
             c for c in self.state.proposed_changes if c.id != ch.id
@@ -799,16 +829,16 @@ class Meeting:
         await self.push_state()
 
     async def _search(self, ws: WebSocket, msg: ClientMessage) -> None:
-        name = self._connections.get(ws, "")
-        if not self._is_sm(name):
-            await ws.send_text(
-                ServerMessage(
-                    event="error",
-                    message="Only the Scrum Master searches tickets.",
-                ).model_dump_json()
-            )
+        name = await self._require_sm(ws, "search tickets")
+        if name is None:
             return
         text = (msg.text or "").strip()
+        if len(text) > MAX_QUERY_LEN:
+            await self._send_error(
+                ws, f"Search text too long — keep it under "
+                f"{MAX_QUERY_LEN} characters."
+            )
+            return
         if not text:
             if msg.ask:
                 return
@@ -836,22 +866,15 @@ class Meeting:
                     to_jql, text, statuses=statuses, validate=_check
                 )
             except RuntimeError as e:
-                await ws.send_text(
-                    ServerMessage(
-                        event="error", message=str(e)
-                    ).model_dump_json()
-                )
+                await self._send_error(ws, str(e))
                 return
         else:
             jql = _to_jql(text)
         try:
             tickets = await asyncio.to_thread(self._store.list_tickets, jql)
         except Exception as e:
-            await ws.send_text(
-                ServerMessage(
-                    event="error",
-                    message=f"Ticket query failed ({jql}): {e}",
-                ).model_dump_json()
+            await self._send_error(
+                ws, f"Ticket query failed ({jql}): {e}"
             )
             return
         # searches ADD to the bucket (dedupe by key) — the SM builds the
@@ -862,14 +885,8 @@ class Meeting:
         await self.push_state()
 
     async def _remove_ticket(self, ws: WebSocket, msg: ClientMessage) -> None:
-        name = self._connections.get(ws, "")
-        if not self._is_sm(name):
-            await ws.send_text(
-                ServerMessage(
-                    event="error",
-                    message="Only the Scrum Master prunes the bucket.",
-                ).model_dump_json()
-            )
+        name = await self._require_sm(ws, "prune the bucket")
+        if name is None:
             return
         key = (msg.key or "").strip()
         rnd = self._rounds.get(key)
@@ -901,21 +918,12 @@ class Meeting:
     async def _clear_tickets(
         self, ws: WebSocket, msg: ClientMessage
     ) -> None:
-        name = self._connections.get(ws, "")
-        if not self._is_sm(name):
-            await ws.send_text(
-                ServerMessage(
-                    event="error",
-                    message="Only the Scrum Master clears the bucket.",
-                ).model_dump_json()
-            )
+        name = await self._require_sm(ws, "clear the bucket")
+        if name is None:
             return
         if any(not r.state.closed for r in self._rounds.values()):
-            await ws.send_text(
-                ServerMessage(
-                    event="error",
-                    message="A round is still open — close it first.",
-                ).model_dump_json()
+            await self._send_error(
+                ws, "A round is still open — close it first."
             )
             return
         # closed rounds keep their entry in rounds{} + session summary
@@ -932,31 +940,19 @@ class Meeting:
 
     async def _delegate(self, ws: WebSocket, msg: ClientMessage) -> None:
         """SM offers the role to another participant — they must accept."""
-        name = self._connections.get(ws, "")
-        if not self._is_sm(name):
-            await ws.send_text(
-                ServerMessage(
-                    event="error",
-                    message="Only the Scrum Master can delegate.",
-                ).model_dump_json()
-            )
+        name = await self._require_sm(ws, "delegate")
+        if name is None:
             return
         target = (msg.name or "").strip()
         p = self._participant(target)
         if p is None or target == name:
-            await ws.send_text(
-                ServerMessage(
-                    event="error",
-                    message="Pick a joined participant to delegate to.",
-                ).model_dump_json()
+            await self._send_error(
+                ws, "Pick a joined participant to delegate to."
             )
             return
         if p.is_scrum_master:
-            await ws.send_text(
-                ServerMessage(
-                    event="error",
-                    message=f"{target} is already a Scrum Master.",
-                ).model_dump_json()
+            await self._send_error(
+                ws, f"{target} is already a Scrum Master."
             )
             return
         # a new offer replaces any pending one
@@ -971,11 +967,8 @@ class Meeting:
     ) -> None:
         name = self._connections.get(ws, "")
         if self.state.delegate_offer != name:
-            await ws.send_text(
-                ServerMessage(
-                    event="error",
-                    message="No Scrum Master offer is waiting for you.",
-                ).model_dump_json()
+            await self._send_error(
+                ws, "No Scrum Master offer is waiting for you."
             )
             return
         # single-SM invariant: the nominee takes it, everyone else drops
@@ -989,11 +982,8 @@ class Meeting:
     ) -> None:
         name = self._connections.get(ws, "")
         if self.state.delegate_offer != name:
-            await ws.send_text(
-                ServerMessage(
-                    event="error",
-                    message="No Scrum Master offer is waiting for you.",
-                ).model_dump_json()
+            await self._send_error(
+                ws, "No Scrum Master offer is waiting for you."
             )
             return
         self.state.delegate_offer = None
@@ -1004,19 +994,12 @@ class Meeting:
         any joined participant can take the role — only when nobody is SM."""
         name = self._connections.get(ws, "")
         if self._participant(name) is None:
-            await ws.send_text(
-                ServerMessage(
-                    event="error", message="Join first, then claim."
-                ).model_dump_json()
-            )
+            await self._send_error(ws, "Join first, then claim.")
             return
         if any(p.is_scrum_master for p in self.state.participants):
-            await ws.send_text(
-                ServerMessage(
-                    event="error",
-                    message="A Scrum Master is already in the session — "
-                    "ask them to delegate.",
-                ).model_dump_json()
+            await self._send_error(
+                ws, "A Scrum Master is already in the session — "
+                "ask them to delegate."
             )
             return
         for p in self.state.participants:
@@ -1027,33 +1010,25 @@ class Meeting:
         """SM removes a participant — e.g. a stale duplicate from a dead
         tab. Their sockets close with 4403 so their client shows
         'removed' rather than silently reconnecting."""
-        name = self._connections.get(ws, "")
-        if not self._is_sm(name):
-            await ws.send_text(
-                ServerMessage(
-                    event="error",
-                    message="Only the Scrum Master removes participants.",
-                ).model_dump_json()
-            )
+        name = await self._require_sm(ws, "remove participants")
+        if name is None:
             return
         target = (msg.name or "").strip()
         p = self._participant(target)
         if p is None or target == name:
-            await ws.send_text(
-                ServerMessage(
-                    event="error",
-                    message="Pick another participant to remove.",
-                ).model_dump_json()
+            await self._send_error(
+                ws, "Pick another participant to remove."
             )
             return
         if p.is_scrum_master:
-            await ws.send_text(
-                ServerMessage(
-                    event="error",
-                    message="Delegate the Scrum Master role first.",
-                ).model_dump_json()
+            await self._send_error(
+                ws, "Delegate the Scrum Master role first."
             )
             return
+        # the kicked identity must re-queue like a stranger — leaving
+        # its uid in _known_uids would let it rejoin without approval
+        if p.uid:
+            self._known_uids.discard(p.uid)
         sockets = [s for s, n in self._connections.items() if n == target]
         for s in sockets:
             self._connections.pop(s, None)
@@ -1068,28 +1043,18 @@ class Meeting:
         )
 
     async def _pick(self, ws: WebSocket, msg: ClientMessage) -> None:
-        name = self._connections.get(ws, "")
-        if not self._is_sm(name):
-            await ws.send_text(
-                ServerMessage(
-                    event="error",
-                    message="Only the Scrum Master picks the ticket.",
-                ).model_dump_json()
-            )
+        name = await self._require_sm(ws, "pick the ticket")
+        if name is None:
             return
         key = (msg.key or "").strip()
         target = self._rounds.get(key)
         if target and target.state.closed:
             if target.state.committed:
                 # committed = estimate already written to Jira — terminal
-                await ws.send_text(
-                    ServerMessage(
-                        event="error",
-                        message=(
-                            f"Round on {key} is done — "
-                            f"{target.state.proposed_points} SP committed."
-                        ),
-                    ).model_dump_json()
+                await self._send_error(
+                    ws,
+                    f"Round on {key} is done — "
+                    f"{target.state.proposed_points} SP committed.",
                 )
                 return
             target.state.closed = False  # reopen an unfinished round
@@ -1106,12 +1071,7 @@ class Meeting:
                 (t for t in self.state.tickets if t.key == key), None
             ) or await asyncio.to_thread(self._store.get_ticket, key)
             if ticket is None:
-                await ws.send_text(
-                    ServerMessage(
-                        event="error",
-                        message=f"Ticket {key} not found.",
-                    ).model_dump_json()
-                )
+                await self._send_error(ws, f"Ticket {key} not found.")
                 return
             target = Round(ticket, self._store, self)
             target.state.idle_review_sec = _env_float(
@@ -1133,14 +1093,8 @@ class Meeting:
         await target.push_agent(result["discussion"])
 
     async def _close(self, ws: WebSocket, msg: ClientMessage) -> None:
-        name = self._connections.get(ws, "")
-        if not self._is_sm(name):
-            await ws.send_text(
-                ServerMessage(
-                    event="error",
-                    message="Only the Scrum Master closes rounds.",
-                ).model_dump_json()
-            )
+        name = await self._require_sm(ws, "close rounds")
+        if name is None:
             return
         rnd = self._round()
         if rnd is None:
@@ -1159,41 +1113,25 @@ class Meeting:
     async def _vote(self, ws: WebSocket, msg: ClientMessage) -> None:
         rnd = self._round()
         if rnd is None or rnd.state.phase != SessionPhase.VOTING:
-            await ws.send_text(
-                ServerMessage(
-                    event="error", message="Voting is not open."
-                ).model_dump_json()
-            )
+            await self._send_error(ws, "Voting is not open.")
             return
         name = self._connections.get(ws, "")
         if not name:
-            await ws.send_text(
-                ServerMessage(
-                    event="error", message="Join first, then vote."
-                ).model_dump_json()
-            )
+            await self._send_error(ws, "Join first, then vote.")
             return
         if msg.value not in FIBONACCI_DECK:
-            await ws.send_text(
-                ServerMessage(
-                    event="error",
-                    message=(
-                        "Invalid value — pick a Fibonacci card: "
-                        + ", ".join(str(v) for v in FIBONACCI_DECK)
-                        + "."
-                    ),
-                ).model_dump_json()
+            await self._send_error(
+                ws,
+                "Invalid value — pick a Fibonacci card: "
+                + ", ".join(str(v) for v in FIBONACCI_DECK)
+                + ".",
             )
             return
         if self._is_sm(name):
-            await ws.send_text(
-                ServerMessage(
-                    event="error",
-                    message=(
-                        "Scrum Masters facilitate — the team votes, "
-                        "you approve the final estimate."
-                    ),
-                ).model_dump_json()
+            await self._send_error(
+                ws,
+                "Scrum Masters facilitate — the team votes, "
+                "you approve the final estimate.",
             )
             return
         rnd.state.votes[name] = msg.value
@@ -1228,29 +1166,18 @@ class Meeting:
         if rnd is None or rnd.state.phase != SessionPhase.PROPOSED:
             return
         if not self._is_sm(name):
-            await ws.send_text(
-                ServerMessage(
-                    event="error",
-                    message="Only the Scrum Master can approve.",
-                ).model_dump_json()
+            await self._send_error(
+                ws, "Only the Scrum Master can approve."
             )
             return
-        # msg.text = the SM's finalized comment from the review modal —
-        # told verbatim so commit_estimate posts exactly what was signed
         # catch field-edit requests that arrived after the proposal —
         # no-op when the chat log hasn't grown since the last pass
         await self._extract_changes(rnd)
-        edited_comment = (msg.text or "").strip()
-        comment_note = (
-            f' The Scrum Master finalized the ticket comment — post it '
-            f'verbatim via commit_estimate: "{edited_comment}"'
-            if edited_comment
-            else ""
-        )
         result = await rnd._agent_turn(
             f"Scrum Master {name} approved your estimate of "
             f"{rnd.state.proposed_points} story points. Commit it to "
-            f"the ticket with commit_estimate.{comment_note}"
+            f"the ticket with commit_estimate."
+            f"{_commit_comment_note(msg.text)}"
         )
         committed = rnd._apply_result(result)
         if committed:
@@ -1272,33 +1199,20 @@ class Meeting:
         if rnd is None or rnd.state.phase != SessionPhase.PROPOSED:
             return
         if not self._is_sm(name):
-            await ws.send_text(
-                ServerMessage(
-                    event="error",
-                    message="Only the Scrum Master can adjust.",
-                ).model_dump_json()
+            await self._send_error(
+                ws, "Only the Scrum Master can adjust."
             )
             return
         if msg.value not in FIBONACCI_DECK:
-            await ws.send_text(
-                ServerMessage(
-                    event="error",
-                    message="Adjusted estimate must be a Fibonacci value.",
-                ).model_dump_json()
+            await self._send_error(
+                ws, "Adjusted estimate must be a Fibonacci value."
             )
             return
         await self._extract_changes(rnd)
-        edited_comment = (msg.text or "").strip()
-        comment_note = (
-            f' The Scrum Master finalized the ticket comment — post it '
-            f'verbatim via commit_estimate: "{edited_comment}"'
-            if edited_comment
-            else ""
-        )
         result = await rnd._agent_turn(
             f"Scrum Master {name} adjusted the estimate to {msg.value} "
             f"story points. Commit it to the ticket with "
-            f"commit_estimate.{comment_note}"
+            f"commit_estimate.{_commit_comment_note(msg.text)}"
         )
         committed = rnd._apply_result(result)
         if committed:
@@ -1322,11 +1236,8 @@ class Meeting:
         ):
             return
         if not self._is_sm(name):
-            await ws.send_text(
-                ServerMessage(
-                    event="error",
-                    message="Only the Scrum Master can request a proposal.",
-                ).model_dump_json()
+            await self._send_error(
+                ws, "Only the Scrum Master can request a proposal."
             )
             return
         # pull field edits out of the whole discussion first — the
@@ -1346,11 +1257,8 @@ class Meeting:
         if rnd is None or rnd.state.phase != SessionPhase.REFINING:
             return
         if not self._is_sm(name):
-            await ws.send_text(
-                ServerMessage(
-                    event="error",
-                    message="Only the Scrum Master starts the estimate.",
-                ).model_dump_json()
+            await self._send_error(
+                ws, "Only the Scrum Master starts the estimate."
             )
             return
         rnd.state.phase = SessionPhase.VOTING
@@ -1369,11 +1277,8 @@ class Meeting:
         if rnd is None or rnd.state.closed:
             return
         if not self._is_sm(name):
-            await ws.send_text(
-                ServerMessage(
-                    event="error",
-                    message="Only the Scrum Master reviews changes.",
-                ).model_dump_json()
+            await self._send_error(
+                ws, "Only the Scrum Master reviews changes."
             )
             return
         before = len(self.state.proposed_changes)
@@ -1391,14 +1296,8 @@ class Meeting:
     async def _submit_changes(self, ws: WebSocket, msg: ClientMessage) -> None:
         """SM submits the reviewed field edits in one shot — the agent
         polishes each kept value once, then all writes land in Jira."""
-        name = self._connections.get(ws, "")
-        if not self._is_sm(name):
-            await ws.send_text(
-                ServerMessage(
-                    event="error",
-                    message="Only the Scrum Master submits changes.",
-                ).model_dump_json()
-            )
+        name = await self._require_sm(ws, "submit changes")
+        if name is None:
             return
         queue = {c.id: c for c in self.state.proposed_changes}
         dropped_keys: list[str] = []
@@ -1413,6 +1312,12 @@ class Meeting:
             if ch is None:
                 continue
             edited = (value or "").strip()
+            if len(edited) > MAX_TEXT_LEN:
+                await self._send_error(
+                    ws, f"A field value exceeds {MAX_TEXT_LEN} "
+                    "characters — trim it and submit again."
+                )
+                return
             if edited:
                 ch = ch.model_copy(update={"value": edited})
             kept[cid] = ch
@@ -1460,19 +1365,7 @@ class Meeting:
                             if r.ticket.key == ch.ticket_key
                         ]
                     ):
-                        if ch.field == "labels":
-                            t.labels = sorted(
-                                set(
-                                    t.labels
-                                    + [
-                                        s.strip()
-                                        for s in final.split(",")
-                                        if s.strip()
-                                    ]
-                                )
-                            )
-                        else:
-                            setattr(t, ch.field, final)
+                        _apply_field_to_ticket(t, ch.field, final)
         # queue holds only ids never popped — untouched proposals stay
         self.state.proposed_changes = [
             c for c in self.state.proposed_changes if c.id in queue
@@ -1513,15 +1406,18 @@ class Meeting:
     async def _chat(self, ws: WebSocket, msg: ClientMessage) -> None:
         name = self._connections.get(ws, "")
         if not name:
-            await ws.send_text(
-                ServerMessage(
-                    event="error",
-                    message="Join first — then you can chat.",
-                ).model_dump_json()
+            await self._send_error(
+                ws, "Join first — then you can chat."
             )
             return
         question = (msg.text or "").strip()
         if not question:
+            return
+        if len(question) > MAX_TEXT_LEN:
+            await self._send_error(
+                ws, f"Message too long — keep it under "
+                f"{MAX_TEXT_LEN} characters."
+            )
             return
         rnd = self._round()
         # a private ask (pm flag or "/pm ..." prefix) routes to that
@@ -1530,16 +1426,8 @@ class Meeting:
         # BEFORE the vote shortcut: a private "8" is a question, not a vote
         private = msg.pm or question.lower().startswith("/pm ")
         if private:
-            # private memory is keyed by identity — anonymous "Someone"
-            # sockets would share one memory and each other's whispers
-            if not self._connections.get(ws):
-                await ws.send_text(
-                    ServerMessage(
-                        event="error",
-                        message="Join first, then ask privately.",
-                    ).model_dump_json()
-                )
-                return
+            # private memory is keyed by identity — `name` was already
+            # verified above, so anonymous sockets can't reach this
             if question.lower().startswith("/pm "):
                 question = question[4:].strip()
             if question:
@@ -1601,8 +1489,7 @@ class Meeting:
                 phase="private",
             )
         except Exception:
-            import traceback
-            traceback.print_exc()
+            log.exception("private facilitator turn failed")
             await self._whisper(
                 name, "The facilitator hit an error — check the backend log."
             )
@@ -1641,8 +1528,7 @@ class Meeting:
                     else self._agent_turn(event)
                 )
             except Exception:
-                import traceback
-                traceback.print_exc()
+                log.exception("chat flush agent turn failed")
                 await self._broadcast(
                     ServerMessage(
                         event="error",
@@ -1667,7 +1553,8 @@ class RoomManager:
         self._rooms: dict[str, Meeting] = {}
 
     def create(self) -> Meeting:
-        session_id = uuid.uuid4().hex[:8]
+        self._evict_idle()
+        session_id = secrets.token_urlsafe(9)
         room = Meeting(session_id, self._store)
         self._rooms[session_id] = room
         return room
@@ -1675,5 +1562,12 @@ class RoomManager:
     def get(self, session_id: str) -> Optional[Meeting]:
         return self._rooms.get(session_id)
 
-    def list_sessions(self) -> list[SessionState]:
-        return [r.state for r in self._rooms.values()]
+    def _evict_idle(self) -> None:
+        """Drop rooms with nobody connected past ROOM_TTL_HOURS —
+        sessions live in memory, so a hosted instance would otherwise
+        accumulate every room ever created."""
+        ttl = _env_float("ROOM_TTL_HOURS", 24) * 3600
+        now = time.time()
+        for sid, room in list(self._rooms.items()):
+            if not room._connections and now - room._last_active > ttl:
+                self._rooms.pop(sid, None)

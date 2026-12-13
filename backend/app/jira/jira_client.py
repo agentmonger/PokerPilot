@@ -9,6 +9,7 @@ Document Format — flattened to plain text on read, wrapped back on write.
 """
 from __future__ import annotations
 
+import logging
 import os
 import re
 from typing import Optional
@@ -16,6 +17,8 @@ from typing import Optional
 import requests
 
 from app.models import LinkedTicket, Ticket, TicketStatus, TicketType
+
+log = logging.getLogger(__name__)
 
 _TYPE_MAP = {t.value.lower(): t for t in TicketType}
 _STATUS_MAP = {s.value.lower(): s for s in TicketStatus}
@@ -284,24 +287,12 @@ class JiraRestClient:
         except Exception as e:
             # never fail silently — the SM's Apply reported "could not
             # write" in the room, the reason lives here
-            print(f"update_field({key}, {field}) failed: {e}")
+            log.warning("update_field(%s, %s) failed: %s", key, field, e)
             return False
 
     def add_comment(self, key: str, body: str) -> Optional[Ticket]:
         self._req(
             "POST", f"/issue/{key}/comment",
             json={"body": _text_to_adf(body)},
-        )
-        return self.get_ticket(key)
-
-    def set_assignee(self, key: str, assignee: str) -> Optional[Ticket]:
-        users = self._req(
-            "GET", "/user/search", params={"query": assignee}
-        ).json()
-        if not users:
-            return None
-        self._req(
-            "PUT", f"/issue/{key}/assignee",
-            json={"accountId": users[0]["accountId"]},
         )
         return self.get_ticket(key)

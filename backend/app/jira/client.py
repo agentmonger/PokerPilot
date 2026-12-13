@@ -28,9 +28,6 @@ class JiraClient(Protocol):
     def add_comment(self, key: str, body: str) -> Optional[Ticket]:
         ...
 
-    def set_assignee(self, key: str, assignee: str) -> Optional[Ticket]:
-        ...
-
     def update_field(self, key: str, field: str, value: str) -> bool:
         """Apply one SM-approved field edit (summary/description/labels)."""
         ...

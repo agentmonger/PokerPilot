@@ -17,10 +17,14 @@ read back from state["discussion"].
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
+import time
 import uuid
 from typing import Annotated, TypedDict
+
+log = logging.getLogger(__name__)
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.graph import END, START, StateGraph
@@ -36,15 +40,20 @@ from app.models import Ticket, TicketChange
 # ---------------------------------------------------------------------------
 
 _llm = None
-_llm_checked = False
+_last_probe = 0.0
+# when the last probe failed, wait this long before trying again — a
+# down Ollama shouldn't be re-pinged on every single request
+_PROBE_COOLDOWN = 5.0
 
 
 def _get_llm():
-    """Return a ChatOllama client, or None if Ollama is unreachable."""
-    global _llm, _llm_checked
-    if _llm_checked:
+    """Return a ChatOllama client, or None if Ollama is unreachable.
+    A failed probe latches only for _PROBE_COOLDOWN seconds — if Ollama
+    comes up later, the app recovers without a restart."""
+    global _llm, _last_probe
+    if _llm is not None or time.time() - _last_probe < _PROBE_COOLDOWN:
         return _llm
-    _llm_checked = True
+    _last_probe = time.time()
     try:
         from langchain_ollama import ChatOllama
 
@@ -276,7 +285,9 @@ def extract_ticket_changes(
     parsed = _parse_extracted_changes(raw, ticket.key)
     if parsed is None:
         # diagnosable — the next 'no changes' report needs evidence
-        print(f"[extract] unparseable output for {ticket.key}: {raw[:400]}")
+        log.warning(
+            "[extract] unparseable output for %s: %s", ticket.key, raw[:400]
+        )
     return parsed
 
 
