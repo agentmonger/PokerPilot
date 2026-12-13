@@ -26,6 +26,7 @@ from app.agent import agent_step
 from app.agent.graph import (
     AgentState,
     extract_ticket_changes,
+    generate_session_farewell,
     polish_field_updates,
 )
 from app.jira import JiraClient
@@ -331,6 +332,13 @@ class Meeting:
         self._settled_changes: set[tuple] = set()
         # idle-room eviction reads this — updated on any activity
         self._last_active = time.time()
+        # set once the SM ends the session — the room is frozen and new
+        # connections are turned away; kept until the idle eviction
+        # drops it (a final state stays reachable for stragglers' close)
+        self._ended = False
+        # every name ever admitted — the wrap-up credits people who
+        # left early too, not just whoever is still connected
+        self._attendance: set[str] = set()
 
     async def _agent_turn(self, text: str) -> dict:
         return await self._mem.turn(
@@ -503,11 +511,16 @@ class Meeting:
     # ---------- connection lifecycle ----------
 
     async def connect(self, ws: WebSocket) -> None:
+        await ws.accept()
+        if self._ended:
+            # late arrival — the session is done; 4405 so the client
+            # shows "ended" rather than the generic dead-session text
+            await ws.close(code=4405)
+            return
         # nothing is pushed here — a socket that never joins (or waits
         # in the approval queue) must not see session state; _broadcast
         # skips unnamed sockets, so the first data a client receives is
         # the state sent after their admission
-        await ws.accept()
         self._connections[ws] = ""
         self._last_active = time.time()
 
@@ -591,6 +604,7 @@ class Meeting:
                 "decline_delegate": self._decline_delegate,
                 "claim_sm": self._claim_sm,
                 "kick": self._kick,
+                "end_session": self._end_session,
                 "approve_join": self._approve_join,
                 "deny_join": self._deny_join,
                 "approve_change": self._approve_change,
@@ -686,6 +700,7 @@ class Meeting:
                 if v is not None:
                     rnd.state.votes.setdefault(name, v)
         self._connections[ws] = name
+        self._attendance.add(name)
         await ws.send_text(
             ServerMessage(event="joined", message=name).model_dump_json()
         )
@@ -1041,6 +1056,80 @@ class Meeting:
         await self._leave(
             target, f"{target} was removed by the Scrum Master."
         )
+
+    async def _end_session(self, ws: WebSocket, msg: ClientMessage) -> None:
+        """SM ends the session for everyone — the wrap-up screen gets
+        the full attendance roster, then every socket closes 4405 so
+        clients land on the celebration instead of a dead link."""
+        name = await self._require_sm(ws, "end the session")
+        if name is None:
+            return
+        self._ended = True
+        await self._broadcast(
+            ServerMessage(
+                event="session_ended",
+                message=await self._farewell(name, msg.text),
+                names=sorted(self._attendance),
+                state=self.state,
+            )
+        )
+        for sock in list(self._connections):
+            try:
+                await sock.close(code=4405)
+            except Exception:
+                pass
+        # close() still fires disconnect() per socket — clear first so
+        # nobody "leaves" a finished session and pings the facilitator
+        self._connections.clear()
+
+    def _session_facts(self, sm_name: str, sm_note: str | None) -> dict:
+        """What the session actually did — grounds both the LLM
+        farewell and the fallback line."""
+        covered = [r for r in self._rounds.values() if r.state.closed]
+        committed = [r for r in covered if r.state.committed]
+        return {
+            "ended_by": sm_name,
+            "sm_note": (sm_note or "").strip()[:MAX_TEXT_LEN] or None,
+            "participants": len(self._attendance),
+            "tickets_covered": len(covered),
+            "estimates_committed": len(committed),
+            "story_points": sum(
+                r.state.proposed_points or 0 for r in committed
+            ),
+            "votes_cast": sum(
+                len(r.state.votes) for r in self._rounds.values()
+            ),
+        }
+
+    @staticmethod
+    def _farewell_fallback(facts: dict) -> str:
+        """Honest send-off when the model can't write one — the line
+        reflects what the session actually did, not canned confetti.
+        sm_note is LLM-only input — never quoted back verbatim."""
+        if facts["estimates_committed"]:
+            return (
+                f"{facts['tickets_covered']} ticket(s) covered, "
+                f"{facts['story_points']} SP committed — "
+                "great estimating, team!"
+            )
+        if facts["participants"] <= 1:
+            return "Room opened and wrapped — invite the team next time!"
+        if not facts["tickets_covered"]:
+            return "The team gathered, but no tickets were estimated."
+        return "Tickets discussed, nothing committed — close one out next time."
+
+    async def _farewell(self, sm_name: str, sm_note: str | None) -> str:
+        """The facilitator's sign-off — LLM writes it when it can,
+        bounded so a slow model can't stall the room closing."""
+        facts = self._session_facts(sm_name, sm_note)
+        try:
+            text = await asyncio.wait_for(
+                asyncio.to_thread(generate_session_farewell, facts),
+                timeout=8,
+            )
+        except Exception:
+            text = None
+        return text or self._farewell_fallback(facts)
 
     async def _pick(self, ws: WebSocket, msg: ClientMessage) -> None:
         name = await self._require_sm(ws, "pick the ticket")

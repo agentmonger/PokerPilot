@@ -336,3 +336,34 @@ def polish_field_updates(
         field: str(data.get(field) or "").strip() or value
         for field, value in values.items()
     }
+
+
+def generate_session_farewell(facts: dict) -> str | None:
+    """One-shot wrap-up line for the end-of-session screen, grounded
+    in what the session actually did. Returns None when the model
+    can't answer — the caller falls back to a fact-based line so the
+    room closing never blocks on the LLM."""
+    llm = _get_llm()
+    if llm is None:
+        return None
+    prompt = (
+        "You are the AI facilitator of a planning-poker session that "
+        "just ended. Write ONE short wrap-up line (under 20 words) that "
+        "reflects what actually happened — celebrate real outcomes, and "
+        "if nothing was estimated, say so warmly and invite a next "
+        "time. If sm_note is present, let it inspire the line — "
+        "capture its spirit, never quote it back. No greeting, no "
+        "quotes, no emoji — just the line."
+    )
+    try:
+        resp = llm.invoke(
+            [
+                SystemMessage(content=prompt),
+                HumanMessage(content=json.dumps(facts)),
+            ]
+        )
+    except Exception as e:
+        log.warning("session farewell generation failed: %s", e)
+        return None
+    text = (getattr(resp, "content", "") or "").strip().strip('"')
+    return text[:200] or None

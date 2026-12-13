@@ -129,7 +129,8 @@ class ClientMessage(BaseModel):
     """Everything a browser client can send."""
     # join | search | pick | close | remove | clear | vote | approve |
     # adjust | propose | chat | delegate | accept_delegate |
-    # decline_delegate | claim_sm | kick | approve_join | deny_join
+    # decline_delegate | claim_sm | kick | approve_join | deny_join |
+    # end_session
     action: str
     name: Optional[str] = None
     uid: Optional[str] = None             # join: per-tab identity token
@@ -147,7 +148,10 @@ class ClientMessage(BaseModel):
 
 class ServerMessage(BaseModel):
     """Everything the server pushes to clients."""
-    # state | agent | error | committed | whisper | joined
+    # state | agent | error | committed | whisper | joined | session_ended
     event: str
     state: Optional[SessionState] = None
     message: Optional[str] = None
+    # session_ended: everyone who joined during the session's life —
+    # the wrap-up screen credits leavers too, not just the final roster
+    names: Optional[list[str]] = None

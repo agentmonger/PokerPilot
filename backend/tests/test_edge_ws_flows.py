@@ -431,3 +431,146 @@ def test_room_manager_keeps_young_empty_room(monkeypatch):
     room = mgr.create()  # just created — no connections yet, but fresh
     mgr.create()
     assert mgr.get(room.state.session_id) is room
+
+
+# ---------- end_session ----------
+
+def test_end_session_non_sm_rejected(meeting):
+    async def t():
+        boss, dev, sam = await _three(meeting)
+        dev.clear()
+        await meeting.handle(dev, msg("end_session"))
+        assert dev.errors()
+        assert not meeting._ended
+        assert dev.closed is None
+
+    run(t())
+
+
+def test_end_session_broadcasts_then_closes_all(meeting, monkeypatch):
+    monkeypatch.setattr(
+        "app.ws.generate_session_farewell", lambda facts: None
+    )
+
+    async def t():
+        boss, dev, sam = await _three(meeting)
+        # 'sam' leaves before the end — attendance must still credit her
+        await meeting.disconnect(sam)
+        boss.clear(); dev.clear()
+        await meeting.handle(boss, msg("end_session"))
+        for ws in (boss, dev):
+            ended = ws.msgs("session_ended")
+            assert ended, "everyone still connected sees the wrap-up"
+            assert set(ended[0]["names"]) == {"boss", "dev", "sam"}
+            # 3 gathered, nothing closed → honest line, not canned cheer
+            assert ended[0]["message"] == (
+                "The team gathered, but no tickets were estimated."
+            )
+            assert ended[0]["state"] is not None
+            assert ws.closed == 4405
+        # connections cleared — disconnect() can't fire left-spam or
+        # wake the facilitator on a finished room
+        assert not meeting._connections
+
+    run(t())
+
+
+def test_end_session_pending_joiner_gets_no_event_but_closes(meeting):
+    async def t():
+        boss = await join_as(meeting, "boss", uid="u1", sm=True)
+        waiter = FakeWS()  # connected, join requested, never admitted
+        await meeting.connect(waiter)
+        await meeting.handle(
+            waiter, msg("join", name="waiter", uid="u9")
+        )
+        waiter.clear()
+        await meeting.handle(boss, msg("end_session"))
+        assert waiter.msgs("session_ended") == []
+        assert waiter.closed == 4405
+
+    run(t())
+
+
+def test_connect_after_end_closes_4405(meeting, monkeypatch):
+    monkeypatch.setattr(
+        "app.ws.generate_session_farewell", lambda facts: None
+    )
+
+    async def t():
+        boss = await join_as(meeting, "boss", uid="u1", sm=True)
+        await meeting.handle(boss, msg("end_session"))
+        # solo room → the fallback admits nobody came
+        ended = boss.msgs("session_ended")
+        assert "invite the team" in ended[0]["message"]
+        late = FakeWS()
+        await meeting.connect(late)
+        assert late.closed == 4405
+        assert late not in meeting._connections
+        assert late.sent == []  # ended rooms leak nothing
+
+    run(t())
+
+
+def test_farewell_fallback_celebrates_committed_sp(meeting):
+    """The honest line for a session that actually shipped estimates."""
+    facts = {
+        "ended_by": "boss",
+        "participants": 3,
+        "tickets_covered": 4,
+        "estimates_committed": 3,
+        "story_points": 21,
+        "votes_cast": 12,
+    }
+    assert meeting._farewell_fallback(facts) == (
+        "4 ticket(s) covered, 21 SP committed — "
+        "great estimating, team!"
+    )
+    # zero-commit session that did run rounds → the "close one out" arm
+    facts["estimates_committed"] = 0
+    assert "close one out" in meeting._farewell_fallback(facts)
+
+
+def test_end_session_llm_farewell_wins_over_fallback(meeting, monkeypatch):
+    """A working facilitator writes its own line — the broadcast
+    carries its words, not the template."""
+    monkeypatch.setattr(
+        "app.ws.generate_session_farewell",
+        lambda facts: "Solid sprint planning — 3 tickets locked!",
+    )
+
+    async def t():
+        boss = await join_as(meeting, "boss", uid="u1", sm=True)
+        await meeting.handle(boss, msg("end_session"))
+        ended = boss.msgs("session_ended")
+        assert ended[0]["message"] == (
+            "Solid sprint planning — 3 tickets locked!"
+        )
+
+    run(t())
+
+
+def test_end_session_sm_note_feeds_the_llm_not_the_output(
+    meeting, monkeypatch
+):
+    """The modal's closing note is model INPUT — it lands in the
+    farewell facts, never in the broadcast verbatim."""
+    seen = {}
+    monkeypatch.setattr(
+        "app.ws.generate_session_farewell",
+        lambda facts: seen.update(facts) or "Inspired by the note!",
+    )
+
+    async def t():
+        boss = await join_as(meeting, "boss", uid="u1", sm=True)
+        await meeting.handle(
+            boss,
+            msg("end_session", text="proud of this team"),
+        )
+        assert seen["sm_note"] == "proud of this team"
+        assert boss.msgs("session_ended")[0]["message"] == (
+            "Inspired by the note!"
+        )
+        # fallback path ignores the note entirely — no verbatim echo
+        assert "proud" not in meeting._farewell_fallback(seen)
+
+    run(t())
