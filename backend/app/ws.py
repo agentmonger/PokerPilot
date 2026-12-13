@@ -1085,8 +1085,14 @@ class Meeting:
     def _session_facts(self, sm_name: str, sm_note: str | None) -> dict:
         """What the session actually did — grounds both the LLM
         farewell and the fallback line."""
-        covered = [r for r in self._rounds.values() if r.state.closed]
-        committed = [r for r in covered if r.state.committed]
+        # a committed round only flips closed when the SM moves on —
+        # sessions that end right after a commit still count it
+        committed = [r for r in self._rounds.values() if r.state.committed]
+        covered = [
+            r
+            for r in self._rounds.values()
+            if r.state.closed or r.state.committed
+        ]
         return {
             "ended_by": sm_name,
             "sm_note": (sm_note or "").strip()[:MAX_TEXT_LEN] or None,

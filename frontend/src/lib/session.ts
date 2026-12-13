@@ -33,7 +33,11 @@ export interface SessionStats {
 }
 
 export function sessionStats(state: SessionState): SessionStats {
-  const covered = Object.values(state.rounds).filter((r) => r.closed)
+  // a committed round only flips closed when the SM moves on — ending
+  // the session right after a commit still counts it as covered
+  const covered = Object.values(state.rounds).filter(
+    (r) => r.closed || r.committed
+  )
   const committed = covered.filter((r) => r.committed)
   const totalSP = committed.reduce(
     (s, r) => s + (r.proposed_points ?? 0),

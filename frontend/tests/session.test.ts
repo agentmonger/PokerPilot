@@ -131,6 +131,22 @@ describe('sessionStats', () => {
     expect(s.totalSP).toBe(5)
   })
 
+  it('a committed-but-not-closed round still counts — sessions can end mid-round', () => {
+    const s = sessionStats(
+      state({
+        rounds: {
+          'K-1': round({
+            ticket_key: 'K-1',
+            committed: true,
+            proposed_points: 8,
+          }), // committed, never moved on → not closed
+        },
+      })
+    )
+    expect(s.covered.map((r) => r.ticket_key)).toEqual(['K-1'])
+    expect(s.totalSP).toBe(8)
+  })
+
   it('pre-set tickets count separately — but NOT when a round committed on them', () => {
     const s = sessionStats(
       state({
