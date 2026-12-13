@@ -1,8 +1,18 @@
 # Launch posts — copy-paste ready
 
 Order matters: dev.to article first (it gives every post a deeper link),
-then Show HN (biggest spike), then Reddit (spread over 2 days to avoid
-looking spammy), LinkedIn/X anytime.
+then Show HN (biggest spike), then Indie Hackers / Discord / LinkedIn / X.
+
+**Reddit — DEFERRED to Phase 2.** Account created Dec 12 (age clock
+running). New accounts get auto-filtered in r/scrum, r/agile,
+r/LocalLLaMA. Plan: ~3–4 weeks of genuine comments (answer questions,
+never mention the project), then post. Copy below is ready when the
+account is.
+
+**Indie Hackers — posting GATED.** Product page live at
+indiehackers.com/product/pokerpilot (Dec 12), but new accounts can't
+post until "established" — IH says a few thoughtful comments unlocks
+it (days, not weeks). Post the section-5 copy once unlocked.
 
 ---
 
@@ -42,7 +52,7 @@ Happy to answer anything.
 
 ---
 
-## 2. r/LocalLLaMA (tech-heavy angle — post a day after Show HN)
+## 2. r/LocalLLaMA — DEFERRED (use in ~3-4 weeks once account has karma)
 
 **Title:**
 ```
@@ -77,7 +87,7 @@ no Jira account needed. AGPL.
 
 ---
 
-## 3. r/scrum + r/agile (role-focused, not tech — softer sell)
+## 3. r/scrum + r/agile — DEFERRED (same reason)
 
 **Title:**
 ```
@@ -110,7 +120,7 @@ engage instead of scroll past an ad.)*
 
 ---
 
-## 4. r/selfhosted (infra angle)
+## 4. r/selfhosted — DEFERRED (same reason)
 
 **Title:**
 ```
@@ -134,7 +144,78 @@ v0.1.0 release if you want the 2-minute tour first.
 
 ---
 
-## 5. LinkedIn
+## 5. Indie Hackers (post as yourself — product milestone format)
+
+**Title:**
+```
+Launched: an AI Scrum Master for planning poker — local Llama facilitator, writes back to Jira
+```
+
+**Body:**
+```
+Just open-sourced PokerPilot — a planning-poker app where a local
+llama3.1:8b model facilitates the session. It presents tickets,
+moderates discussion with cards hidden, captures requested edits into a
+batch-review modal, reads the vote spread, and proposes a consensus
+estimate. Human SM approves every Jira write.
+
+Why local: every AI dev tool wants your backlog sent to a third-party
+API. For real teams that's a hard sell. Ollama + an 8B model turned out
+to be good enough at facilitation — tracking who voted, summarizing
+discussion, drafting comments — while humans keep all the authority.
+
+Stack: FastAPI + WebSockets, React, LangGraph ReAct agent, Jira REST.
+DEMO_MODE = in-memory Jira so `docker compose up` demos with zero
+accounts. AGPL.
+
+Repo: https://github.com/agentmonger/PokerPilot
+Launch article: [dev.to link once published]
+
+Would love feedback from anyone who's run distributed-team refinement.
+```
+
+---
+
+## 6. Discord #showcase channels (Ollama server, LangChain server)
+
+Short format — these are busy channels:
+
+```
+PokerPilot — planning poker where a local llama3.1:8b (LangGraph ReAct
+agent) facilitates: moderates discussion, captures ticket edits for
+review, reads vote spread, proposes estimates, writes back to Jira.
+Human approves everything. docker compose up = instant demo, no Jira
+needed. https://github.com/agentmonger/PokerPilot
+```
+
+Check each server's self-promo channel rules first (usually #showcase
+or #share-your-work is explicitly for this).
+
+---
+
+## 7. Awesome lists (PRs — permanent referral traffic, no karma needed)
+
+PR the repo into (search GitHub for each):
+
+- `awesome-selfhosted` — under "Misc/Other" or task/PM section
+- `awesome-llm-apps` / `awesome-local-ai` — under agents/tools
+- `awesome-agile` (if active)
+
+PR description template:
+
+```
+Add PokerPilot — an open-source planning-poker app where a local LLM
+(Ollama/Llama 3.1, LangGraph ReAct agent) facilitates refinement
+sessions and writes approved estimates back to Jira. AGPL-3.0.
+https://github.com/agentmonger/PokerPilot
+```
+
+Read each list's CONTRIBUTING.md — they're picky about entry format
+(description length, trailing period, alphabetical order).
+
+---
+
+## 8. LinkedIn
 
 ```
 I just open-sourced PokerPilot — a planning-poker app where a locally-
@@ -159,7 +240,7 @@ Built with Llama 🦙
 
 ---
 
-## 6. X / Twitter (single post + optional reply-thread)
+## 9. X / Twitter (single post + optional reply-thread)
 
 ```
 I built an AI Scrum Master that runs 100% locally 🐙
@@ -178,11 +259,13 @@ github.com/agentmonger/PokerPilot
 
 ## Posting checklist per channel
 
-- [ ] dev.to publish → grab the article URL
-- [ ] Show HN (weekday 8–10am ET) → repo link → paste first comment fast
-- [ ] r/LocalLLaMA (next day)
-- [ ] r/scrum + r/agile (day after that — space Reddit posts out)
-- [ ] r/selfhosted (same day as scrum OK — different audience)
-- [ ] LinkedIn + X anytime
+- [x] dev.to — article published Dec 12 ✅
+- [x] Indie Hackers — product page live (indiehackers.com/product/pokerpilot); post GATED until account is established (few comments)
+- [x] LinkedIn — posted Dec 12 with native demo.mp4 ✅
+- [ ] X/Twitter — user doing later (section 9 copy + demo.mp4 attached + dev.to link as reply)
+- [ ] Show HN — Mon/Tue 8–10am ET → repo link → paste first comment fast
+- [ ] Discord #showcase (Ollama + LangChain servers — join, check rules, post)
+- [ ] Awesome-list PRs (no timing constraint — do whenever)
+- [ ] Reddit in ~3–4 weeks once the account has real comment history
 - [ ] Reply to EVERY comment within hours — that's the early moat
 - [ ] If a post gets traction, add the article URL in a follow-up comment
