@@ -39,7 +39,7 @@ describe('App routing', () => {
     render(<App />)
     expect(screen.getByText(/PokerPilot/)).toBeTruthy()
     expect(
-      screen.getByRole('button', { name: /Create session/ })
+      screen.getByRole('button', { name: /Create a session/ })
     ).toBeTruthy()
     expect(
       screen.getByPlaceholderText('Session ID or link')

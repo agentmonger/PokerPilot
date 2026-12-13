@@ -51,25 +51,42 @@ export default function App() {
       <header className="mb-8 text-center">
         <h1 className="text-3xl font-bold tracking-tight">PokerPilot</h1>
         <p className="mt-2 text-slate-400">
-          Meet <span className="font-semibold text-indigo-300">Pilot</span> — your
-          AI Scrum Master. Create a session, point it at your Jira
-          backlog, and share the invite link. Pilot runs each round,
-          discusses the votes, proposes ticket updates, and writes the
-          wrap-up.
+          Meet <span className="font-semibold text-indigo-300">Pilot</span> — the
+          AI Scrum Master. It finds the tickets, runs each round,
+          discusses the votes, and writes the wrap-up — your team just
+          plays the cards. No signup; share a link and go.
         </p>
+        {/* capability proof — labels, not buttons: default cursor so
+            they don't read clickable, tooltips carry the detail */}
         <div className="mt-4 flex flex-wrap justify-center gap-2">
           {[
-            'Searches your Jira backlog',
-            'Runs every round',
-            'Talks back — voice included',
-            'Proposes ticket updates',
-            'Writes the wrap-up',
+            {
+              label: 'Jira-native',
+              tip: 'Search and estimate your real Jira backlog inside the session',
+            },
+            {
+              label: 'Voice replies',
+              tip: 'Pilot speaks its replies — toggle voice on in the room',
+            },
+            {
+              label: 'Proposes ticket updates',
+              tip: 'Pilot drafts ticket changes from the discussion — the Scrum Master approves each one',
+            },
+            {
+              label: 'Private whispers',
+              tip: 'Ask Pilot a question only you can see',
+            },
+            {
+              label: 'Seasonal wrap-up',
+              tip: 'The end-of-session celebration dresses for the season',
+            },
           ].map((c) => (
             <span
-              key={c}
-              className="rounded-full border border-slate-700 bg-slate-900/60 px-3 py-1 text-xs text-slate-400"
+              key={c.label}
+              title={c.tip}
+              className="cursor-default rounded-full border border-slate-700 bg-slate-900/60 px-3 py-1 text-xs text-slate-400"
             >
-              {c}
+              {c.label}
             </span>
           ))}
         </div>
@@ -84,12 +101,10 @@ export default function App() {
         disabled={creating}
         className="w-full rounded-lg bg-indigo-600 py-3 font-semibold hover:bg-indigo-500 disabled:opacity-40"
       >
-        {creating ? 'Creating…' : 'Create session — as Scrum Master'}
+        {creating ? 'Creating…' : 'Create a session'}
       </button>
       <div className="mt-6 border-t border-slate-800 pt-6">
-        <p className="mb-3 text-sm text-slate-400">
-          Have a session ID or invite link?
-        </p>
+        <p className="mb-3 text-sm text-slate-400">Join a session</p>
         <div className="flex gap-2">
           <input
             value={joinId}
@@ -107,8 +122,7 @@ export default function App() {
           </button>
         </div>
         <p className="mt-3 text-center text-xs text-slate-500">
-          You'll join as a voter — the Scrum Master can delegate the
-          role in-session.
+          You'll join as a voter.
         </p>
       </div>
     </div>

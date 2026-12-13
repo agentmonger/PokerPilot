@@ -7,10 +7,9 @@ import type { RoundState, SessionState, Ticket } from '../types'
 export type Send = (payload: object) => void
 
 // the facilitator's persona — one name/identity everywhere the agent
-// speaks, so it reads as a participant, not an anonymous log. 🧑‍🚀 is
-// on-brand (an astronaut IS a pilot) and renders white-suit/blue-visor
-// on every platform — no red
-export const AGENT = { name: 'Pilot', emoji: '🧑‍🚀' }
+// speaks, so it reads as a participant, not an anonymous log. 🧑‍✈️ is
+// the literal pilot and renders consistently across platforms — no red
+export const AGENT = { name: 'Pilot', emoji: '🧑‍✈️' }
 
 // accept a raw session ID or a pasted invite link — people share both
 export function parseSessionId(input: string): string | null {

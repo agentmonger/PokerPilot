@@ -47,7 +47,7 @@ describe('create session', () => {
     render(<App />)
     await act(async () => {
       fireEvent.click(
-        screen.getByRole('button', { name: /Create session/ })
+        screen.getByRole('button', { name: /Create a session/ })
       )
     })
     // the creator flag is how the Room knows to join as SM
@@ -63,7 +63,7 @@ describe('create session', () => {
     render(<App />)
     await act(async () => {
       fireEvent.click(
-        screen.getByRole('button', { name: /Create session/ })
+        screen.getByRole('button', { name: /Create a session/ })
       )
     })
     expect(screen.getByText(/session: 500/)).toBeTruthy()

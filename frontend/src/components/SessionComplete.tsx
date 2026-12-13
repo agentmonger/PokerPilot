@@ -170,7 +170,7 @@ export default function SessionComplete({
 
           <button
             onClick={onLeave}
-            className="mt-6 w-full rounded-lg bg-indigo-600 py-2 font-semibold hover:bg-indigo-500"
+            className="mt-6 w-full rounded-lg bg-indigo-600 py-3 font-semibold hover:bg-indigo-500"
           >
             Back to home
           </button>
