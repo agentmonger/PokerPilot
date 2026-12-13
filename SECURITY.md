@@ -18,7 +18,8 @@ Report privately via either channel:
 - **GitHub Security Advisories** (preferred): on the repo page →
   *Security* tab → *Report a vulnerability*. This stays private until a fix
   ships.
-- **Email**: 30349492+habeshaschool@users.noreply.github.com — include "PokerPilot security" in the
+- **GitHub**: contact the maintainer via the profile on
+  github.com/habeshaschool — include "PokerPilot security" in the
   subject.
 
 Please include:

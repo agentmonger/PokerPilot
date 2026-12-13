@@ -59,8 +59,9 @@ representative at an online or offline event.
 ## Enforcement
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported to the community leaders responsible for enforcement at
-**30349492+habeshaschool@users.noreply.github.com**, or via GitHub's "Report content" tools.
+reported to the community leaders responsible for enforcement via
+GitHub's "Report content" tools, or by contacting the maintainer through
+the GitHub profile.
 
 All complaints will be reviewed and investigated promptly and fairly.
 
