@@ -1,0 +1,287 @@
+// Copyright (C) 2026 PokerPilot contributors
+// SPDX-License-Identifier: AGPL-3.0-only
+import type { SessionState } from '../types'
+import { looksLikeJQL } from '../lib/jql'
+import type { Send, SessionStats } from '../lib/session'
+import VoiceBar from './VoiceBar'
+
+// preset JQL for the in-session search — '' = the configured default
+const PRESETS: { label: string; jql: string }[] = [
+  { label: 'Project backlog', jql: '' },
+  { label: 'Unestimated', jql: '"Story point estimate" IS EMPTY' },
+  { label: 'Current sprint', jql: 'sprint in openSprints()' },
+  { label: 'To Do / Backlog', jql: 'status in ("To Do", Backlog)' },
+  { label: 'Assigned to me', jql: 'assignee = currentUser()' },
+  { label: 'Stories only', jql: 'issuetype = Story' },
+]
+
+export default function SessionHeader({
+  sessionId,
+  myName,
+  isSM,
+  state,
+  stats,
+  error,
+  copied,
+  onCopyInvite,
+  onLeave,
+  send,
+  onOpenReview,
+  queryInput,
+  setQueryInput,
+  asking,
+  onSearch,
+  onError,
+}: {
+  sessionId: string
+  myName: string
+  isSM: boolean
+  state: SessionState | null
+  stats: SessionStats | null
+  error: string | null
+  copied: boolean
+  onCopyInvite: () => void
+  onLeave: () => void
+  send: Send
+  onOpenReview: () => void
+  queryInput: string
+  setQueryInput: (v: string) => void
+  asking: boolean
+  onSearch: (text: string, ask?: boolean) => void
+  onError: (m: string) => void
+}) {
+  // sticky toolbar — session header, stats, banners and the SM's
+  // search stay pinned while the bucket scrolls beneath them
+  return (
+    <div className="sticky top-0 z-10 space-y-4 bg-slate-950/95 pb-4 backdrop-blur-sm">
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-3">
+          <h2 className="font-mono text-lg text-indigo-400">
+            session {sessionId}
+          </h2>
+          <span className="rounded-full bg-indigo-950/80 px-3 py-0.5 text-xs text-indigo-300">
+            You're {myName}
+            {isSM ? ' (Scrum Master)' : ' (voter)'}
+          </span>
+        </div>
+        <div className="flex items-center gap-3">
+          {/* invite link — visible, copyable; teammates need this to join */}
+          <div className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 py-1 pl-3 pr-1">
+            <span className="text-xs font-medium text-slate-400">
+              Invite:
+            </span>
+            <input
+              readOnly
+              value={window.location.href}
+              onFocus={(e) => e.target.select()}
+              className="w-56 bg-transparent font-mono text-xs text-indigo-300 outline-none"
+            />
+            <button
+              onClick={onCopyInvite}
+              title="Copy a link that drops teammates straight into this session"
+              className={`rounded-md px-2.5 py-1 text-xs font-medium text-white ${
+                copied
+                  ? 'bg-emerald-600'
+                  : 'bg-indigo-600 hover:bg-indigo-500'
+              }`}
+            >
+              {copied ? 'Copied!' : 'Copy'}
+            </button>
+          </div>
+          <button
+            onClick={onLeave}
+            className="text-sm text-slate-400 hover:text-slate-200"
+          >
+            ← Leave
+          </button>
+        </div>
+      </div>
+
+      {/* session stats — compact headline: people, bucket, progress */}
+      {state && stats && (
+        <p className="-mt-3 text-xs text-slate-500">
+          {stats.smCount > 0 ? `${stats.smCount} SM + ` : ''}
+          {stats.devCount} dev{stats.devCount === 1 ? '' : 's'} ·{' '}
+          {state.tickets.length} in bucket · {stats.covered.length}{' '}
+          covered · {stats.totalSP} SP committed
+          {stats.preSetSP > 0 && ` · ${stats.preSetSP} SP already set`}
+        </p>
+      )}
+
+      {error && (
+        <div className="rounded-lg border border-rose-800 bg-rose-950/60 px-4 py-2 text-sm text-rose-200">
+          {error}
+        </div>
+      )}
+
+      {/* SM role hand-off — the nominee must accept; a delegation
+          offer survives only until answered or replaced */}
+      {state?.delegate_offer === myName && (
+        <div className="flex items-center justify-between rounded-lg border border-amber-700 bg-amber-950/60 px-4 py-2 text-sm text-amber-200">
+          <span>The Scrum Master wants to hand you the role.</span>
+          <div className="flex gap-2">
+            <button
+              onClick={() => send({ action: 'accept_delegate' })}
+              className="rounded-md bg-amber-600 px-3 py-1 text-xs font-semibold text-white hover:bg-amber-500"
+            >
+              Accept
+            </button>
+            <button
+              onClick={() => send({ action: 'decline_delegate' })}
+              className="rounded-md bg-slate-700 px-3 py-1 text-xs font-semibold hover:bg-slate-600"
+            >
+              Decline
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* leaderless session — SM left without delegating; anyone
+          present can take the role */}
+      {!!state &&
+        !state.participants.some((p) => p.is_scrum_master) &&
+        state.participants.some((p) => p.name === myName) && (
+          <div className="flex items-center justify-between rounded-lg border border-indigo-800 bg-indigo-950/60 px-4 py-2 text-sm text-indigo-200">
+            <span>There's no Scrum Master in this session.</span>
+            <button
+              onClick={() => send({ action: 'claim_sm' })}
+              className="rounded-md bg-indigo-600 px-3 py-1 text-xs font-semibold text-white hover:bg-indigo-500"
+            >
+              Take the role
+            </button>
+          </div>
+        )}
+
+      {/* agent-proposed ticket edits — the model queues what the
+          discussion says should change on the ticket; nothing writes
+          to Jira until the SM approves each item */}
+      {isSM && !!(state?.proposed_changes ?? []).length && (
+        <div className="rounded-lg border border-amber-800 bg-amber-950/50 px-4 py-3 text-sm">
+          <div className="mb-2 flex items-center justify-between">
+            <p className="font-medium text-amber-200">
+              Proposed ticket changes
+            </p>
+            <button
+              onClick={onOpenReview}
+              className="rounded-md border border-amber-700 px-2 py-0.5 text-xs text-amber-300 hover:bg-amber-900/50"
+            >
+              Review &amp; edit
+            </button>
+          </div>
+          <ul className="space-y-1">
+            {(state?.proposed_changes ?? []).map((c) => (
+              <li key={c.id} className="text-xs text-slate-300">
+                <span className="font-mono text-indigo-400">
+                  {c.ticket_key} · {c.field}
+                </span>
+                {c.reason && (
+                  <span className="text-slate-500"> — {c.reason}</span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* join requests awaiting SM approval — every newcomer waits
+          here; the SM can ping an existing participant before deciding */}
+      {isSM && !!state?.pending.length && (
+        <div className="rounded-lg border border-indigo-800 bg-indigo-950/60 px-4 py-3 text-sm">
+          <p className="mb-2 font-medium text-indigo-200">
+            Waiting to join
+          </p>
+          <ul className="space-y-1.5">
+            {state.pending.map((n, i) => (
+              <li
+                key={`${n}-${i}`}
+                className="flex items-center justify-between"
+              >
+                <span className="text-slate-200">
+                  {n}
+                  {state.participants.some((p) => p.name === n) && (
+                    <span className="ml-2 text-xs text-amber-300">
+                      name taken — would join as {n}2
+                    </span>
+                  )}
+                </span>
+                <span className="flex gap-2">
+                  <button
+                    onClick={() =>
+                      send({ action: 'approve_join', name: n })
+                    }
+                    className="rounded-md bg-emerald-600 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-500"
+                  >
+                    Accept
+                  </button>
+                  <button
+                    onClick={() =>
+                      send({ action: 'deny_join', name: n })
+                    }
+                    className="rounded-md bg-slate-700 px-3 py-1 text-xs font-semibold hover:bg-slate-600"
+                  >
+                    Decline
+                  </button>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* ticket search — SM only; results broadcast to the whole session */}
+      {isSM && (
+        <div className="flex gap-2">
+          <select
+            value=""
+            onChange={(e) => {
+              setQueryInput(e.target.value)
+              onSearch(e.target.value)
+            }}
+            className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-slate-300"
+          >
+            {PRESETS.map((p) => (
+              <option key={p.label} value={p.jql}>
+                {p.label}
+              </option>
+            ))}
+          </select>
+          <input
+            value={queryInput}
+            onChange={(e) => setQueryInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                const t = queryInput.trim()
+                // English on Enter means "ask the AI" — JQL runs raw
+                onSearch(t, !looksLikeJQL(t))
+              }
+            }}
+            placeholder='Plain English or JQL — Enter searches either way'
+            className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+          />
+          <button
+            onClick={() => onSearch(queryInput.trim())}
+            className="rounded-lg bg-slate-700 px-4 py-2 text-sm font-semibold hover:bg-slate-600"
+          >
+            Search
+          </button>
+          <button
+            onClick={() => onSearch(queryInput.trim(), true)}
+            disabled={asking}
+            className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold hover:bg-indigo-500 disabled:opacity-40"
+            title="Let the AI translate plain English into JQL and run it"
+          >
+            {asking ? 'Thinking…' : 'Ask AI'}
+          </button>
+          <VoiceBar onText={(t) => onSearch(t, true)} onError={onError} />
+        </div>
+      )}
+      {/* what actually ran — shown as a caption, never written back
+          into the input (that mangled English sent to Ask AI) */}
+      {isSM && !!state?.last_query && (
+        <p className="-mt-2 font-mono text-xs text-slate-500">
+          ran: {state.last_query}
+        </p>
+      )}
+    </div>
+  )
+}

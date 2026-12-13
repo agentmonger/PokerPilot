@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useState } from 'react'
 import { createSession } from './api'
+import { parseSessionId } from './lib/session'
 import Room from './components/Room'
 
 export default function App() {
@@ -33,8 +34,7 @@ export default function App() {
 
   // accept a raw session ID or a pasted invite link — people share both
   const joinExisting = () => {
-    const m = joinId.match(/[?&]session=([\w-]+)/)
-    const id = (m ? m[1] : joinId).trim()
+    const id = parseSessionId(joinId)
     if (id) joinSession(id)
   }
 
