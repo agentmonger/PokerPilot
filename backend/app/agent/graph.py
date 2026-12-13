@@ -72,12 +72,19 @@ def _get_llm():
 # ReAct agent
 # ---------------------------------------------------------------------------
 
+def _append(a: list | None, b: list | None) -> list:
+    """Channel reducer for lists a turn may write more than once —
+    parallel add_note/whisper calls in one step would crash a plain
+    LastValue channel with InvalidUpdateError."""
+    return (a or []) + (b or [])
+
+
 class AgentState(TypedDict, total=False):
     ticket: Ticket | None        # None in lobby/private scopes — no round open
     store: object                  # JiraClient — injected for commit_estimate
     votes: dict[str, int]          # voter -> points
     participants: list             # Participant objects in the room
-    discussion_notes: list[str]    # reasoning the agent captured via add_note
+    discussion_notes: Annotated[list[str], _append]  # add_note writes
     messages: Annotated[list, add_messages]
     discussion: str                # agent's latest spoken message
     proposed_points: int | None    # set by the propose tool
@@ -85,7 +92,7 @@ class AgentState(TypedDict, total=False):
     needs_discussion: bool         # set by the start_discussion tool
     reveal_votes: bool             # set by the reveal tool
     committed_points: int | None   # set by the commit_estimate tool
-    whispers: list                 # private messages queued by whisper tool
+    whispers: Annotated[list, _append]  # queued by whisper tool
 
 
 # small models sometimes emit a tool call as raw text instead of a real

@@ -147,11 +147,10 @@ def add_note(
     call this when someone explains WHY they voted high or low (complexity,
     risk, unknowns). Skip greetings and small talk. Prefix with the
     speaker's name, e.g. 'Dev1: touches infra and ops'."""
-    notes = list(state.get("discussion_notes") or [])
-    notes.append(note)
+    # the channel reducer merges — emit the delta, not the whole list
     return Command(
         update={
-            "discussion_notes": notes,
+            "discussion_notes": [note],
             **_msg(f"Note captured: {note}", tool_call_id),
         }
     )
@@ -177,11 +176,10 @@ def whisper(
                 tool_call_id,
             )
         )
-    whispers = list(state.get("whispers") or [])
-    whispers.append({"to": name, "text": message})
+    # the channel reducer merges — emit the delta, not the whole list
     return Command(
         update={
-            "whispers": whispers,
+            "whispers": [{"to": name, "text": message}],
             **_msg(f"Private message queued for {name}.", tool_call_id),
         }
     )

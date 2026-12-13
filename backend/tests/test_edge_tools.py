@@ -132,16 +132,15 @@ def test_reveal_succeeds_when_all_voted():
     assert cmd.update["reveal_votes"] is True
 
 
-def test_add_note_appends():
+def test_add_note_emits_delta():
+    # the tool returns only the new note — the channel's append reducer
+    # merges it, so parallel add_note calls can't collide
     cmd = add_note.func(
         "dev: touches infra",
         state={"discussion_notes": ["prior note"]},
         tool_call_id="t1",
     )
-    assert cmd.update["discussion_notes"] == [
-        "prior note",
-        "dev: touches infra",
-    ]
+    assert cmd.update["discussion_notes"] == ["dev: touches infra"]
 
 
 def test_whisper_rejects_unknown_name():
