@@ -4,7 +4,7 @@
 Llama model, with no sprint data ever leaving your machine.**
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
-[![CI](https://github.com/habeshaschool/PokerPilot/actions/workflows/ci.yml/badge.svg)](https://github.com/habeshaschool/PokerPilot/actions/workflows/ci.yml)
+[![CI](https://github.com/agentmonger/PokerPilot/actions/workflows/ci.yml/badge.svg)](https://github.com/agentmonger/PokerPilot/actions/workflows/ci.yml)
 
 The LLM doesn't just tally votes — it *facilitates*: presents tickets,
 moderates the discussion, answers questions, captures requested ticket
@@ -183,7 +183,7 @@ All knobs live in `.env` files — no code edits needed:
   presets, retrospective summaries
 - **Later** — hosted version, Atlassian Marketplace app
 
-Want a feature? Open a [Discussion](https://github.com/habeshaschool/PokerPilot/discussions).
+Want a feature? Open a [Discussion](https://github.com/agentmonger/PokerPilot/discussions).
 
 ## Licensing
 
