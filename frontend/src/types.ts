@@ -12,6 +12,8 @@ export interface Ticket {
   key: string
   summary: string
   description: string
+  // Jira browse URL — present in real-Jira mode, null in DEMO_MODE
+  url?: string | null
   type: string
   status: string
   assignee: string | null

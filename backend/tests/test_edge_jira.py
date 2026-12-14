@@ -213,3 +213,21 @@ def test_list_tickets_bad_jql_surfaces_error():
     c._req = _req
     with pytest.raises(requests.HTTPError):
         c.list_tickets("not = = jql")
+
+
+def test_to_ticket_builds_browse_url():
+    """Tickets carry their Jira browse link — the UI turns the key
+    into a jump target; demo tickets leave url unset."""
+    c = _client()
+    t = c._to_ticket(
+        {
+            "key": "PROJ-42",
+            "fields": {"summary": "s", "status": {"name": "In Progress"}},
+        }
+    )
+    assert t.url == "https://x.atlassian.net/browse/PROJ-42"
+
+
+def test_ticket_url_defaults_to_none():
+    """Demo-store tickets don't set url — the UI must not link them."""
+    assert Ticket(key="D-1", summary="s").url is None
