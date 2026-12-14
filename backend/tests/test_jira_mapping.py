@@ -5,6 +5,7 @@ from app.jira.jira_client import JiraRestClient
 
 def _client() -> JiraRestClient:
     c = object.__new__(JiraRestClient)  # skip __init__ (needs Jira creds)
+    c._base = "https://test.atlassian.net"
     c._sp_field = "customfield_10016"
     # pre-seed the /field map — _field_names() would hit the network
     c._field_name_map = {
