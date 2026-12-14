@@ -39,6 +39,7 @@ If a post gets traction anywhere, drop the dev.to article URL in a follow-up com
   - "Drop your product below. I'll find 3 people asking for it this week" — PokerPilot one-liner pitch + repo link (disclosed; invited self-promo post)
   → IH launch-post gate: still gated after 3 comments (checked /new-post — "established members" msg). 5 comments total now; recheck gate tomorrow
 - Dec 13 — IH: Google sign-in popup blocked in agent browser; user set password via reset flow and signed in
+- Dec 13 — **bought agentmonger.com** at Cloudflare (~$10/yr). pokerpilot.com taken since 2007 (skipped); pokerpilot.dev still free if wanted. PokerPilot's future home = `pilot.agentmonger.com`
 - Dec 13 — Reddit profile post live
 - Dec 13 — new 91s demo shipped (demo.mp4 1.76MB / demo.gif 2.6MB); dev.to GIF auto-updates from repo URL
 - Dec 12 — dev.to + LinkedIn + IH product page live
