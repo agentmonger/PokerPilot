@@ -47,10 +47,11 @@ Thumbs.db
 
 # Private planning docs — never push
 PRIVATE-*.md
+docs/
 
 # Tool-specific local config (machine paths)
 .devin/
 .vscode/
 
-# raw demo recordings (assembled assets live in docs/)
+# raw demo recordings (the README gif lives in .github/)
 demo-take/
