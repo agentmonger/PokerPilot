@@ -10,11 +10,14 @@ PP_DEMO_URL overrides the frontend origin (e.g. :8080 for compose).
 
 Four browser contexts: SM (recorded, with captions) + three voters
 (dev, sam, edge) with distinct votes for a real spread.
-LLM beats get generous waits; dead time is trimmed in post.
+Blocking LLM waits are marked dead() → written to demo-take/cuts.json
+→ cut by scripts/trim_demo.py; amber pulse() rings flag new content.
 """
+import json
 import os
 import re
 import time
+from contextlib import contextmanager
 
 from playwright.sync_api import sync_playwright
 
@@ -46,6 +49,74 @@ def beat(page, text, secs=2.5):
     time.sleep(secs)
 
 
+# ---- attention pulses ---- amber ring overlay drawn over an element's
+# bounding rect. It lives on document.body (not as a class on the
+# element) so React re-renders can't wipe it mid-pulse. Cosmetic cue —
+# pulse() swallows failures so a missed selector never kills a take.
+FOCUS_JS = """(el, ms) => {
+  const r = el.getBoundingClientRect();
+  if (!r.width && !r.height) return;
+  const ring = document.createElement('div');
+  ring.style.cssText = `position:fixed;left:${r.left - 5}px;top:${r.top - 5}px;`
+    + `width:${r.width + 10}px;height:${r.height + 10}px;z-index:99998;`
+    + 'pointer-events:none;border-radius:12px;'
+    + 'box-shadow:0 0 0 3px rgba(251,191,36,.95),0 0 22px rgba(251,191,36,.5);'
+    + 'opacity:0;transition:opacity .2s ease-out';
+  document.body.appendChild(ring);
+  requestAnimationFrame(() => { ring.style.opacity = '1'; });
+  setTimeout(() => {
+    ring.style.opacity = '0';
+    setTimeout(() => ring.remove(), 250);
+  }, ms);
+}"""
+
+CHATLOG = 'div.flex-1.space-y-3.overflow-y-auto'
+
+# Dead-time spans (video seconds) cut in post by trim_demo.py. Playwright
+# can't pause a recording mid-context, so instead each blocking wait is
+# bracketed here and ffmpeg drops those ranges from the take.
+CUTS = []
+T0 = 0.0
+
+
+@contextmanager
+def dead():
+    """Bracket a wait that viewers shouldn't have to sit through."""
+    t0 = time.monotonic() - T0
+    yield
+    CUTS.append([round(t0, 2), round(time.monotonic() - T0, 2)])
+
+
+def pulse(loc, ms=1600):
+    try:
+        loc.first.evaluate(FOCUS_JS, ms)
+    except Exception:
+        pass
+
+
+def chat_len(page):
+    return page.locator(CHATLOG + ' > *').count()
+
+
+def pulse_new_chat(page, before, timeout=40000):
+    """Ring the newest chat bubble once the agent's reply lands —
+    call with the log length captured BEFORE the action that
+    triggers the reply."""
+    try:
+        with dead():
+            page.wait_for_function(
+                "n => document.querySelectorAll("
+                + repr(CHATLOG + ' > *')
+                + ").length > n",
+                arg=before,
+                timeout=timeout,
+            )
+        time.sleep(0.4)  # let the bubble scroll/settle first
+    except Exception:
+        pass
+    pulse(page.locator(CHATLOG + ' > *').last)
+
+
 def run():
     pw = sync_playwright().start()
     browser = pw.chromium.launch(headless=True)
@@ -61,6 +132,8 @@ def run():
     dev = dev_ctx.new_page()
     sam = sam_ctx.new_page()
     edge = edge_ctx.new_page()
+    global T0
+    T0 = time.monotonic()  # ~when the recorded page starts capturing
 
     try:
         # ---- title ----
@@ -86,6 +159,13 @@ def run():
             accept = sm.get_by_role("button", name="Accept")
             accept.wait_for(timeout=20000)
             accept.click()
+            # "x joined" toast slides in bottom-center — ring it
+            toast = sm.locator('div.fixed.bottom-6')
+            try:
+                toast.wait_for(timeout=5000)
+                pulse(toast, 1400)
+            except Exception:
+                pass
             time.sleep(1.5)
 
         # ---- search ----
@@ -94,31 +174,43 @@ def run():
         box.fill('status = "Refinement"')
         box.press("Enter")
         sm.get_by_text("DEMO-1").first.wait_for(timeout=20000)
+        pulse(sm.get_by_text("DEMO-1").first)
         time.sleep(1)
 
         # ---- discuss (refining) ----
         beat(sm, "Discuss first — cards stay hidden, nobody anchors", 2)
+        n = chat_len(sm)
         sm.get_by_role("button", name="Discuss").first.click()
         # agent presents the ticket (LLM turn — generous wait)
-        sm.locator("text=refining").first.wait_for(timeout=20000)
+        with dead():
+            sm.locator("text=refining").first.wait_for(timeout=20000)
+        pulse_new_chat(sm, n)
         time.sleep(18)
 
+        n = chat_len(sm)
         dev.get_by_placeholder(re.compile("Chat as")).fill(
             "change the title to 'Sign in with enterprise SSO (Okta)'")
         dev.get_by_placeholder(re.compile("Chat as")).press("Enter")
-        time.sleep(14)
+        pulse_new_chat(sm, n)
+        time.sleep(10)
+        n = chat_len(sm)
         sam.get_by_placeholder(re.compile("Chat as")).fill(
             "how does this work with our existing session handling?")
         sam.get_by_placeholder(re.compile("Chat as")).press("Enter")
-        time.sleep(10)
+        pulse_new_chat(sm, n)
+        time.sleep(8)
+        n = chat_len(sm)
         edge.get_by_placeholder(re.compile("Chat as")).fill(
             "does the login redirect need rate limiting?")
         edge.get_by_placeholder(re.compile("Chat as")).press("Enter")
-        time.sleep(10)
+        pulse_new_chat(sm, n)
+        time.sleep(8)
+        n = chat_len(sm)
         sm.get_by_placeholder(re.compile("Chat as")).fill(
             "does this cover Okta?")
         sm.get_by_placeholder(re.compile("Chat as")).press("Enter")
-        time.sleep(18)
+        pulse_new_chat(sm, n)
+        time.sleep(12)
 
         # ---- review captured edits ----
         beat(sm, "Requested ticket edits are captured → one batch review", 2)
@@ -132,7 +224,8 @@ def run():
             nothing = sm.get_by_text(
                 "No field changes detected in the discussion.")
             try:
-                found.wait_for(timeout=90000)
+                with dead():
+                    found.wait_for(timeout=90000)
                 break
             except Exception:
                 if attempt == 1:
@@ -146,9 +239,11 @@ def run():
                 time.sleep(15)
         time.sleep(2)
         sm.get_by_role("button", name="Submit changes").click()
-        sm.get_by_text(
-            re.compile("Updated|Could not write|Rejected")).wait_for(
-            timeout=90000)
+        result = sm.get_by_text(
+            re.compile("Updated|Could not write|Rejected"))
+        with dead():
+            result.wait_for(timeout=90000)
+        pulse(result)
         time.sleep(4)
         # the result renders inside the modal — close it to reach the
         # round controls again
@@ -166,8 +261,14 @@ def run():
         # lock — the three votes queue behind it, so the reveal (and the
         # Get proposal button) can lag a slow Ollama turn well past 30s
         get_prop = sm.get_by_role("button", name="Get proposal")
-        get_prop.wait_for(timeout=120000)
-        time.sleep(3)
+        with dead():
+            get_prop.wait_for(timeout=120000)
+        # votes are unveiled by now — ring the results card, then the
+        # button the SM is about to press
+        pulse(sm.locator('div:has(> p:text-is("Votes"))'), 2200)
+        time.sleep(1)
+        pulse(get_prop)
+        time.sleep(2)
 
         # the agent asks voters to justify the spread — answer it, or it
         # keeps discussing and never converges to a proposal
@@ -184,7 +285,8 @@ def run():
         edge.get_by_placeholder(re.compile("Chat as")).fill(
             "3 — from QA it's just happy-path login flows to test")
         edge.get_by_placeholder(re.compile("Chat as")).press("Enter")
-        time.sleep(25)  # agent digests the reasoning (LLM turn)
+        time.sleep(20)  # agent digests the reasoning (LLM turn)
+        pulse_new_chat(sm, chat_len(sm) - 1)
 
         beat(sm, "SM asks the agent for a proposal", 2)
         if get_prop.is_visible():
@@ -193,13 +295,17 @@ def run():
         # ---- approve ---- (proposal is a multi-call ReAct loop —
         # grows with roster size + discussion history)
         approve = sm.get_by_role("button", name=re.compile(r"Approve \d+ SP"))
-        approve.wait_for(timeout=240000)
+        with dead():
+            approve.wait_for(timeout=240000)
+        pulse(sm.get_by_text(re.compile("Agent proposes")))
+        pulse(approve, 2000)
         beat(sm, "Agent proposed — SM keeps final say", 2.5)
         approve.click()
         # the commit is a multi-call agent turn holding the session lock —
         # end_session would queue behind it, so wait for the round to
         # close (the Approve button unmounts) before wrapping up
-        approve.wait_for(state="detached", timeout=120000)
+        with dead():
+            approve.wait_for(state="detached", timeout=120000)
         time.sleep(3)
 
         beat(sm, "Committed: points + comment written back to Jira", 3.5)
@@ -216,11 +322,17 @@ def run():
             "crisp estimates team — see you at standup")
         modal.get_by_role("button", name="End session").click()
         # farewell is an LLM call (bounded) + broadcast + render
-        sm.get_by_text("With thanks to").wait_for(timeout=30000)
+        farewell = sm.get_by_text("With thanks to")
+        with dead():
+            farewell.wait_for(timeout=30000)
+        pulse(farewell, 2400)
         beat(sm, "The wrap-up — credits, superlatives, Pilot's farewell", 6)
 
         beat(sm, "Local Llama · Real Jira · docker compose up", 4)
         beat(sm, "github.com/agentmonger/PokerPilot", 3)
+        # dead-time spans land next to the .webm for trim_demo.py
+        with open(os.path.join(OUT, "cuts.json"), "w") as f:
+            json.dump(CUTS, f)
     finally:
         for ctx in (sm_ctx, dev_ctx, sam_ctx, edge_ctx):
             ctx.close()
