@@ -169,7 +169,7 @@ DEMO_MODE = in-memory Jira so `docker compose up` demos with zero
 accounts. AGPL.
 
 Repo: https://github.com/agentmonger/PokerPilot
-Launch article: [dev.to link once published]
+Launch article: https://dev.to/solomona/i-built-an-ai-scrum-master-that-runs-100-locally-your-backlog-never-leaves-your-machine-4o98
 
 Would love feedback from anyone who's run distributed-team refinement.
 ```
@@ -266,6 +266,7 @@ github.com/agentmonger/PokerPilot
 - [ ] Show HN — Mon/Tue 8–10am ET → repo link → paste first comment fast
 - [ ] Discord #showcase (Ollama + LangChain servers — join, check rules, post)
 - [ ] Awesome-list PRs (no timing constraint — do whenever)
-- [ ] Reddit in ~3–4 weeks once the account has real comment history
+- [x] Reddit — profile post live Dec 13 (u/habeshaschool, video + r/LocalLLaMA copy) — seeds account history
+- [ ] Reddit subreddits in ~3–4 weeks once the account has real comment history (sections 2–4 copy)
 - [ ] Reply to EVERY comment within hours — that's the early moat
 - [ ] If a post gets traction, add the article URL in a follow-up comment
