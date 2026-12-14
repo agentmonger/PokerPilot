@@ -10,6 +10,7 @@ import pytest
 os.environ.setdefault("DEMO_MODE", "1")  # before app.main reads env
 
 from fastapi.testclient import TestClient  # noqa: E402
+from starlette.websockets import WebSocketDisconnect  # noqa: E402
 
 import app.main as main_mod  # noqa: E402
 import app.ws as ws_mod  # noqa: E402
@@ -127,9 +128,30 @@ def test_ws_expensive_flood_throttled(monkeypatch):
     run(m.handle(ws, ClientMessage(action="search", text="y")))
     assert any("rate-limited" in e for e in ws.errors())
     ws.clear()
-    run(m.handle(ws, ClientMessage(action="chat", text="not blocked?")))
-    # chat is also expensive — still denied
-    assert any("rate-limited" in e for e in ws.errors())
+    run(m.handle(ws, ClientMessage(action="chat", text="still denied")))
+    # chat is also expensive and still denied — but the notice fires
+    # once per 10s so repeats drop silently (no error amplification)
+    assert ws.errors() == []
+
+
+def test_throttle_notice_cooldown(monkeypatch):
+    """First denial notifies; repeats within 10s drop silently; a later
+    denial notifies again."""
+    monkeypatch.setenv("RATE_WS_EXPENSIVE_RPM", "1")
+    monkeypatch.setenv("RATE_WS_EXPENSIVE_BURST", "0")
+    m = ws_mod.Meeting("s1", FakeStore())
+    ws = FakeWS()
+    run(m.connect(ws))
+    run(m.handle(ws, ClientMessage(action="join", name="dev", uid="u1")))
+    msg = ClientMessage(action="chat", text="x")
+    run(m.handle(ws, msg))
+    assert len(ws.errors()) == 1          # first denial is told
+    ws.clear()
+    run(m.handle(ws, msg))
+    assert ws.errors() == []              # repeat drops silently
+    m._rl_notice[ws] -= 20                # age the notice past 10s
+    run(m.handle(ws, msg))
+    assert len(ws.errors()) == 1          # ...then it's told again
 
 
 def test_pending_join_queue_capped():
@@ -171,3 +193,57 @@ def test_member_cap_refuses_admit():
     run(m.handle(ws, ClientMessage(action="join", name="dev", uid="u1")))
     assert any("session is full" in e for e in ws.errors())
     assert ws.joined_name() is None
+
+
+def test_disconnect_releases_throttle_state():
+    """A socket's buckets + notice must go with it — dead ws objects
+    should not linger in the limiter maps."""
+    m = ws_mod.Meeting("s1", FakeStore())
+    ws = FakeWS()
+    run(m.connect(ws))
+    m._msg_rl.allow(ws)
+    m._expensive_rl.allow(ws)
+    m._rl_notice[ws] = 1.0
+    run(m.disconnect(ws))
+    assert ws not in m._msg_rl._buckets
+    assert ws not in m._expensive_rl._buckets
+    assert ws not in m._rl_notice
+
+
+# --------------------------- wire level ----------------------------
+
+def test_oversize_frame_closes_1009(client):
+    sid = client.post("/api/sessions").json()["session_id"]
+    with client.websocket_connect(f"/ws/{sid}") as ws:
+        ws.send_text("x" * (main_mod._MAX_WS_FRAME + 1))
+        with pytest.raises(WebSocketDisconnect) as e:
+            ws.receive_text()
+        assert e.value.code == 1009
+
+
+def test_bad_frame_streak_closes_4400(client):
+    sid = client.post("/api/sessions").json()["session_id"]
+    with client.websocket_connect(f"/ws/{sid}") as ws:
+        for _ in range(main_mod._MAX_BAD_FRAMES - 1):
+            ws.send_text("not json")
+            assert "Bad message" in ws.receive_json()["message"]
+        ws.send_text("not json")  # one past the limit — close, no echo
+        with pytest.raises(WebSocketDisconnect) as e:
+            ws.receive_text()
+        assert e.value.code == 4400
+
+
+def test_valid_frame_resets_bad_streak(client):
+    sid = client.post("/api/sessions").json()["session_id"]
+    with client.websocket_connect(f"/ws/{sid}") as ws:
+        for _ in range(3):
+            ws.send_text("not json")
+            ws.receive_text()  # error echo
+            ws.send_text('{"action": "bogus"}')  # valid frame, streak 0
+            assert "Unknown action" in ws.receive_json()["message"]
+        for _ in range(main_mod._MAX_BAD_FRAMES - 1):
+            ws.send_text("not json")
+            ws.receive_text()
+        ws.send_text("not json")
+        with pytest.raises(WebSocketDisconnect):
+            ws.receive_text()

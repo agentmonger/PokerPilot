@@ -73,6 +73,12 @@ class RateLimiter:
         with self._lock:
             self._buckets.clear()
 
+    def drop(self, key) -> None:
+        """Forget one key — e.g. a socket that disconnected; keeps the
+        map from pinning dead socket objects for the room's lifetime."""
+        with self._lock:
+            self._buckets.pop(key, None)
+
 
 def client_key(request) -> str:
     """Stable bucket key for an HTTP/WS client — forwarded headers are

@@ -99,6 +99,15 @@ def create_session(request: Request) -> dict:
 
 
 # --------------------------- WebSocket ----------------------------
+#
+# Frames are bounded BEFORE parsing — handle()'s per-socket buckets
+# only see well-formed ClientMessages, so garbage on the wire would
+# otherwise bypass throttling entirely (each bad frame even earns an
+# error echo — free amplification). Oversized frames close 1009; too
+# many unparseable frames close 4400.
+_MAX_WS_FRAME = 256 * 1024  # biggest legit msg is submit_changes edits
+_MAX_BAD_FRAMES = 20
+
 
 @app.websocket("/ws/{session_id}")
 async def session_ws(websocket: WebSocket, session_id: str) -> None:
@@ -111,18 +120,27 @@ async def session_ws(websocket: WebSocket, session_id: str) -> None:
         return
 
     await room.connect(websocket)
+    bad_frames = 0
     try:
         while True:
             raw = await websocket.receive_text()
+            if len(raw) > _MAX_WS_FRAME:
+                await websocket.close(code=1009)
+                break
             try:
                 msg = ClientMessage(**json.loads(raw))
             except Exception as exc:
+                bad_frames += 1
+                if bad_frames >= _MAX_BAD_FRAMES:
+                    await websocket.close(code=4400)
+                    break
                 await websocket.send_text(
                     json.dumps(
                         {"event": "error", "message": f"Bad message: {exc}"}
                     )
                 )
                 continue
+            bad_frames = 0  # valid frame resets the streak
             try:
                 await room.handle(websocket, msg)
             except Exception:
@@ -137,6 +155,11 @@ async def session_ws(websocket: WebSocket, session_id: str) -> None:
                     )
                 )
     except WebSocketDisconnect:
+        pass
+    finally:
+        # disconnect() owns roster cleanup — any exit path that skips it
+        # (oversize close, handler crash, send failure) would leak the
+        # socket in _connections until the room's TTL eviction
         await room.disconnect(websocket)
 
 

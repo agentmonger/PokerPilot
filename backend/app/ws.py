@@ -61,8 +61,8 @@ _MAX_MEMBERS = 64        # admitted participants per room
 _EXPENSIVE = frozenset(
     {
         "search", "chat", "pick", "close", "propose", "approve",
-        "estimate", "review", "submit_changes", "approve_change",
-        "reject_change", "end_session",
+        "adjust", "estimate", "review", "submit_changes",
+        "approve_change", "reject_change", "kick", "end_session",
     }
 )
 
@@ -361,6 +361,9 @@ class Meeting:
         self._expensive_rl = RateLimiter(
             "RATE_WS_EXPENSIVE_RPM", "RATE_WS_EXPENSIVE_BURST", 40, 10
         )
+        # last throttle notice per socket — over-limit messages drop
+        # silently between notices so the limiter isn't an amplifier
+        self._rl_notice: dict = {}
 
     async def _agent_turn(self, text: str) -> dict:
         return await self._mem.turn(
@@ -488,6 +491,17 @@ class Meeting:
             ServerMessage(event="error", message=text).model_dump_json()
         )
 
+    async def _throttle_notice(self, ws: WebSocket, text: str) -> None:
+        """Rate-limit feedback — sent at most once per 10s per socket.
+        A flood that earns an error per dropped message is an
+        amplifier, so between notices over-limit frames drop silently."""
+        now = time.monotonic()
+        last = self._rl_notice.get(ws)
+        if last is not None and now - last < 10.0:
+            return
+        self._rl_notice[ws] = now
+        await self._send_error(ws, text)
+
     async def _require_sm(
         self, ws: WebSocket, action: str
     ) -> Optional[str]:
@@ -553,6 +567,11 @@ class Meeting:
 
     async def disconnect(self, ws: WebSocket) -> None:
         self._last_active = time.time()
+        # release this socket's throttle state — buckets keyed by ws
+        # would otherwise pin the dead object until the room dies
+        self._msg_rl.drop(ws)
+        self._expensive_rl.drop(ws)
+        self._rl_notice.pop(ws, None)
         # a socket waiting on SM approval just drops off the queue
         req = self._pending.pop(ws, None)
         if req is not None:
@@ -616,12 +635,12 @@ class Meeting:
         # throttle BEFORE the room lock — a flooding socket must not even
         # queue; expensive actions draw from a second, tighter bucket
         if not self._msg_rl.allow(ws):
-            await self._send_error(
+            await self._throttle_notice(
                 ws, "Slow down — too many messages, try again in a moment."
             )
             return
         if msg.action in _EXPENSIVE and not self._expensive_rl.allow(ws):
-            await self._send_error(
+            await self._throttle_notice(
                 ws, "Slow down — that action is rate-limited."
             )
             return

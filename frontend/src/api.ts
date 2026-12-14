@@ -5,7 +5,8 @@ import type { Ticket } from './types'
 async function fail(r: Response, fallback: string): Promise<never> {
   let detail = ''
   try {
-    detail = (await r.json()).detail ?? ''
+    const d = (await r.json()).detail
+    if (typeof d === 'string') detail = d  // 422 bodies are arrays — skip
   } catch {
     // non-JSON error body — keep the fallback
   }
