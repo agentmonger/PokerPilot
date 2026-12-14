@@ -11,7 +11,9 @@ import os
 import tempfile
 
 import numpy as np
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, File, HTTPException, Request, UploadFile
+
+from app.ratelimit import RateLimiter, client_key
 
 router = APIRouter()
 
@@ -67,9 +69,19 @@ def transcribe(path: str) -> str:
 # swallow memory/disk; nginx enforces the same ceiling in prod
 _MAX_AUDIO_BYTES = 20 * 1024 * 1024
 
+# ...and bound the CALLS — every request is a CPU-heavy whisper run, so
+# per-IP tokens keep a script from melting the box (0 disables)
+_transcribe_rl = RateLimiter(
+    "RATE_TRANSCRIBE_RPM", "RATE_TRANSCRIBE_BURST", 60, 20
+)
+
 
 @router.post("/api/transcribe")
-async def transcribe_audio(audio: UploadFile = File(...)) -> dict:
+async def transcribe_audio(
+    request: Request, audio: UploadFile = File(...)
+) -> dict:
+    if not _transcribe_rl.allow(client_key(request)):
+        raise HTTPException(429, "Slow down — too many transcriptions.")
     data = await audio.read(_MAX_AUDIO_BYTES + 1)
     if len(data) > _MAX_AUDIO_BYTES:
         raise HTTPException(413, "Audio too large — keep it under 20 MB.")

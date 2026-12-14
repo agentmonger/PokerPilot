@@ -244,7 +244,7 @@ export default function Room({
         // identity, and skip retrying when a newer socket already won
         if (wsRef.current === ws) wsRef.current = null
         else if (wsRef.current) return
-        if (e.code === 4404 || e.code === 4403 || e.code === 4405) {
+        if (e.code === 4404 || e.code === 4403 || e.code === 4405 || e.code === 4429) {
           sessionStorage.removeItem(`pokerpilot.join.${sessionId}`)
           joinRef.current = null
           // the session_ended event already put the celebration up —
@@ -257,7 +257,9 @@ export default function Room({
               ? 'You were removed from the session by the Scrum Master.'
               : e.code === 4405
                 ? 'This session has ended — thanks for playing!'
-                : 'This session is closed — ask your Scrum Master for a fresh invite link or session ID.'
+                : e.code === 4429
+                  ? 'This session is full right now — ask your Scrum Master.'
+                  : 'This session is closed — ask your Scrum Master for a fresh invite link or session ID.'
           )
           return
         }

@@ -14,6 +14,14 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+# the suites pump far more messages per socket than a human — keep the
+# abuse buckets off by default; test_edge_ratelimit sets real values
+os.environ.setdefault("RATE_WS_MSG_RPM", "0")
+os.environ.setdefault("RATE_WS_EXPENSIVE_RPM", "0")
+os.environ.setdefault("RATE_SESSIONS_RPM", "0")
+os.environ.setdefault("RATE_TICKETS_RPM", "0")
+os.environ.setdefault("RATE_TRANSCRIBE_RPM", "0")
+
 import app.ws as ws_mod  # noqa: E402
 from app.models import ClientMessage, SessionPhase, Ticket  # noqa: E402
 from app.ws import Meeting  # noqa: E402

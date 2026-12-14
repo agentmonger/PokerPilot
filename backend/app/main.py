@@ -8,12 +8,19 @@ import logging
 import os
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import (
+    FastAPI,
+    HTTPException,
+    Request,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.middleware.cors import CORSMiddleware
 
 from app import BACKEND_ROOT
 from app.jira.jira_client import JiraRestClient
 from app.models import ClientMessage, Ticket
+from app.ratelimit import RateLimiter, client_key
 from app.voice import router as voice_router
 from app.ws import RoomManager
 
@@ -60,6 +67,13 @@ app.add_middleware(
 # Deliberately narrow: every endpoint here is one the UI actually calls.
 # Sessions are capability-URL rooms — no endpoint may enumerate them or
 # run JQL outside a session's SM-gated search.
+#
+# Per-IP token buckets bound the two doors a script could hammer:
+# session creation (each POST mints a room) and ticket fetches (each
+# GET is a real Jira REST call). RATE_*_RPM=0 disables (local dev/tests).
+_sessions_rl = RateLimiter("RATE_SESSIONS_RPM", "RATE_SESSIONS_BURST", 20, 10)
+_tickets_rl = RateLimiter("RATE_TICKETS_RPM", "RATE_TICKETS_BURST", 120, 30)
+
 
 @app.get("/api/health")
 def health() -> dict:
@@ -67,7 +81,9 @@ def health() -> dict:
 
 
 @app.get("/api/tickets/{key}", response_model=Ticket)
-def get_ticket(key: str) -> Ticket:
+def get_ticket(key: str, request: Request) -> Ticket:
+    if not _tickets_rl.allow(client_key(request)):
+        raise HTTPException(429, "Slow down — too many ticket lookups.")
     ticket = store.get_ticket(key)
     if ticket is None:
         raise HTTPException(404, f"Ticket {key} not found")
@@ -75,7 +91,9 @@ def get_ticket(key: str) -> Ticket:
 
 
 @app.post("/api/sessions")
-def create_session() -> dict:
+def create_session(request: Request) -> dict:
+    if not _sessions_rl.allow(client_key(request)):
+        raise HTTPException(429, "Slow down — too many new sessions.")
     room = rooms.create()
     return {"session_id": room.state.session_id}
 

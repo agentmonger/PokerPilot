@@ -30,6 +30,7 @@ from app.agent.graph import (
     polish_field_updates,
 )
 from app.jira import JiraClient
+from app.ratelimit import RateLimiter
 from app.models import (
     ClientMessage,
     FIBONACCI_DECK,
@@ -51,6 +52,19 @@ MAX_NAME_LEN = 40
 MAX_TEXT_LEN = 4000      # chat / field-change values
 MAX_QUERY_LEN = 500      # search text, ticket keys, change ids
 _LOG_CAP = 500           # agent_log entries kept + broadcast per event
+_MAX_PENDING = 20        # join requests queued on the SM at once
+_MAX_SOCKETS = 100       # live sockets per room (pending + members)
+_MAX_MEMBERS = 64        # admitted participants per room
+
+# actions that fan out to the LLM or Jira — one bored socket must not be
+# able to spin paid/slow calls; these get a tighter bucket than the rest
+_EXPENSIVE = frozenset(
+    {
+        "search", "chat", "pick", "close", "propose", "approve",
+        "estimate", "review", "submit_changes", "approve_change",
+        "reject_change", "end_session",
+    }
+)
 
 
 def _env_float(name: str, default: float) -> float:
@@ -339,6 +353,14 @@ class Meeting:
         # every name ever admitted — the wrap-up credits people who
         # left early too, not just whoever is still connected
         self._attendance: set[str] = set()
+        # per-socket abuse limits — a flood of messages (or of the ones
+        # that spin LLM/Jira calls) gets throttled before it costs us
+        self._msg_rl = RateLimiter(
+            "RATE_WS_MSG_RPM", "RATE_WS_MSG_BURST", 240, 60
+        )
+        self._expensive_rl = RateLimiter(
+            "RATE_WS_EXPENSIVE_RPM", "RATE_WS_EXPENSIVE_BURST", 40, 10
+        )
 
     async def _agent_turn(self, text: str) -> dict:
         return await self._mem.turn(
@@ -517,6 +539,11 @@ class Meeting:
             # shows "ended" rather than the generic dead-session text
             await ws.close(code=4405)
             return
+        if len(self._connections) >= _MAX_SOCKETS:
+            # a room full of sockets is either an attack or a stadium —
+            # either way this one isn't getting in
+            await ws.close(code=4429)
+            return
         # nothing is pushed here — a socket that never joins (or waits
         # in the approval queue) must not see session state; _broadcast
         # skips unnamed sockets, so the first data a client receives is
@@ -586,6 +613,18 @@ class Meeting:
 
     async def handle(self, ws: WebSocket, msg: ClientMessage) -> None:
         self._last_active = time.time()
+        # throttle BEFORE the room lock — a flooding socket must not even
+        # queue; expensive actions draw from a second, tighter bucket
+        if not self._msg_rl.allow(ws):
+            await self._send_error(
+                ws, "Slow down — too many messages, try again in a moment."
+            )
+            return
+        if msg.action in _EXPENSIVE and not self._expensive_rl.allow(ws):
+            await self._send_error(
+                ws, "Slow down — that action is rate-limited."
+            )
+            return
         async with self._lock:
             handler = {
                 "join": self._join,
@@ -657,6 +696,11 @@ class Meeting:
             # a Scrum Master is present and this is a NEW identity —
             # every newcomer waits for approval. The SM sees the request
             # (and can ping an existing participant before deciding).
+            if len(self._pending) >= _MAX_PENDING:
+                await self._send_error(
+                    ws, "The join queue is full — ask your Scrum Master."
+                )
+                return
             self._pending[ws] = (name, msg.uid, msg.is_scrum_master)
             self.state.pending = [r[0] for r in self._pending.values()]
             await self._line(
@@ -671,9 +715,12 @@ class Meeting:
         name: str,
         uid: Optional[str],
         sm_flag: bool,
-    ) -> None:
+    ) -> bool:
         """Add a joiner to the roster — used by direct joins (creator,
         leaderless sessions) and SM-approved pending requests."""
+        if len(self.state.participants) >= _MAX_MEMBERS:
+            await self._send_error(ws, "This session is full.")
+            return False
         if uid:
             self._known_uids.add(uid)
         taken = self._participant(name) is not None
@@ -724,6 +771,7 @@ class Meeting:
             await rnd.push_agent(result["discussion"])
         else:
             await self._line(f"{joined_as}.")
+        return True
 
     async def _approve_join(
         self, ws: WebSocket, msg: ClientMessage
@@ -743,7 +791,11 @@ class Meeting:
             return
         self._pending.pop(sock)
         self.state.pending = [r[0] for r in self._pending.values()]
-        await self._admit(sock, req[0], req[1], req[2])
+        if not await self._admit(sock, req[0], req[1], req[2]):
+            # admit refused (e.g. room full) — the SM needs the fresh
+            # pending list AND the reason; the joiner already got theirs
+            await self._send_error(ws, "This session is full.")
+            await self.push_state()
 
     async def _deny_join(
         self, ws: WebSocket, msg: ClientMessage
