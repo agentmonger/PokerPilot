@@ -187,6 +187,7 @@ class JiraRestClient:
         return Ticket(
             key=issue["key"],
             summary=f.get("summary") or "",
+            url=f"{self._base}/browse/{issue['key']}",
             description=_adf_to_text(f.get("description")).strip(),
             type=_TYPE_MAP.get(type_name.lower(), TicketType.STORY),
             status=_STATUS_MAP.get(status_name.lower(), TicketStatus.BACKLOG),

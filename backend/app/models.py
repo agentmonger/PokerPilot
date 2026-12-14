@@ -40,6 +40,7 @@ class Ticket(BaseModel):
     """Mirrors the Jira issue fields we care about."""
     key: str
     summary: str
+    url: Optional[str] = None
     description: str = ""
     type: TicketType = TicketType.STORY
     status: TicketStatus = TicketStatus.BACKLOG
