@@ -80,8 +80,7 @@ def get_participants(state: Annotated[dict, InjectedState]) -> str:
 
 @tool
 def get_votes(state: Annotated[dict, InjectedState]) -> str:
-    """Fetch current votes, per-voter list, average and spread. Do NOT
-    disclose individual votes to the team before you call reveal."""
+    """Fetch current votes, per-voter list, average and spread."""
     votes = state.get("votes") or {}
     if not votes:
         return "No votes yet."
@@ -98,43 +97,6 @@ def get_discussion(state: Annotated[dict, InjectedState]) -> str:
     """Fetch the reasoning you captured while the team discussed."""
     notes = state.get("discussion_notes") or []
     return "\n".join(f"- {n}" for n in notes) if notes else "No discussion yet."
-
-
-@tool
-def reveal(
-    state: Annotated[dict, InjectedState],
-    tool_call_id: Annotated[str, InjectedToolCallId],
-) -> Command:
-    """Reveal the votes to the team. Call once EVERY team member has voted —
-    the call is rejected while anyone is still pending. You may then
-    analyze the spread in the same turn (get_votes -> start_discussion or
-    propose)."""
-    participants = state.get("participants") or []
-    votes = state.get("votes") or {}
-    pending = [
-        p.name
-        for p in participants
-        if not p.is_scrum_master and p.name not in votes
-    ]
-    if pending:
-        return Command(
-            update=_msg(
-                f"Cannot reveal — still waiting on: "
-                f"{', '.join(pending)}. Wait for their votes.",
-                tool_call_id,
-            )
-        )
-    if not votes:
-        return Command(
-            update=_msg("Cannot reveal — no votes have been cast yet.",
-                        tool_call_id)
-        )
-    return Command(
-        update={
-            "reveal_votes": True,
-            **_msg("Votes revealed to the team.", tool_call_id),
-        }
-    )
 
 
 @tool
@@ -303,7 +265,6 @@ TOOLS = [
     get_votes,
     whisper,
     get_discussion,
-    reveal,
     add_note,
     start_discussion,
     propose,

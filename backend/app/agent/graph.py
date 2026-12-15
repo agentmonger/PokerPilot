@@ -3,7 +3,7 @@
 """LangGraph facilitator agent — ReAct loop.
 
 The LLM orchestrates: it calls tools (get_ticket / get_participants /
-get_votes / get_discussion / reveal / add_note / whisper /
+get_votes / get_discussion / add_note / whisper /
 start_discussion / propose / commit_estimate) to fetch data and record
 decisions. Python only provides tools, guards, and transport.
 
@@ -90,7 +90,6 @@ class AgentState(TypedDict, total=False):
     proposed_points: int | None    # set by the propose tool
     proposed_comment: str | None   # comment draft the SM reviews pre-approve
     needs_discussion: bool         # set by the start_discussion tool
-    reveal_votes: bool             # set by the reveal tool
     committed_points: int | None   # set by the commit_estimate tool
     whispers: Annotated[list, _append]  # queued by whisper tool
 

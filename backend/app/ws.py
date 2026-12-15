@@ -181,7 +181,6 @@ class _AgentMemory:
         self._agent["discussion_notes"] = notes or []
         # per-turn decision flags — set fresh by the agent's tool calls
         self._agent["needs_discussion"] = False
-        self._agent["reveal_votes"] = False
         self._agent["committed_points"] = None
         self._agent["proposed_points"] = None
         self._agent["proposed_comment"] = None

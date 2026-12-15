@@ -1,6 +1,6 @@
-"""Edge suite — the agent's 10 tools, called directly with injected
+"""Edge suite — the agent's 9 tools, called directly with injected
 state. These are the guards the LLM can't bypass: Fibonacci checks,
-reveal gating, whisper recipient validation, and the Jira writes that
+whisper recipient validation, and the Jira writes that
 commit_estimate performs."""
 from langchain_core.messages import ToolMessage
 
@@ -12,7 +12,6 @@ from app.agent.tools import (
     get_ticket,
     get_votes,
     propose,
-    reveal,
     start_discussion,
     whisper,
 )
@@ -85,51 +84,6 @@ def test_get_discussion_notes_and_empty():
         == "- dev: risky"
     )
     assert get_discussion.func(state={}) == "No discussion yet."
-
-
-def test_reveal_rejected_while_pending():
-    cmd = reveal.func(
-        state={
-            "participants": [
-                Participant(name="dev"),
-                Participant(name="sam"),
-            ],
-            "votes": {"dev": 5},
-        },
-        tool_call_id="t1",
-    )
-    assert "Cannot reveal" in _tool_msgs(cmd)[0]
-    assert "sam" in _tool_msgs(cmd)[0]
-    assert "reveal_votes" not in cmd.update
-
-
-def test_reveal_rejected_with_no_votes():
-    # the pending check fires first — an all-SM roster is the only way
-    # to reach the "no votes" branch (no voters, empty votes)
-    cmd = reveal.func(
-        state={
-            "participants": [
-                Participant(name="boss", is_scrum_master=True)
-            ],
-            "votes": {},
-        },
-        tool_call_id="t1",
-    )
-    assert "no votes" in _tool_msgs(cmd)[0]
-
-
-def test_reveal_succeeds_when_all_voted():
-    cmd = reveal.func(
-        state={
-            "participants": [
-                Participant(name="boss", is_scrum_master=True),
-                Participant(name="dev"),
-            ],
-            "votes": {"dev": 8},
-        },
-        tool_call_id="t1",
-    )
-    assert cmd.update["reveal_votes"] is True
 
 
 def test_add_note_emits_delta():
