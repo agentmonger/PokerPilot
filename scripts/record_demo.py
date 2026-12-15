@@ -177,6 +177,14 @@ def run():
         pulse(sm.get_by_text("DEMO-1").first)
         time.sleep(1)
 
+        # search hits stage privately for the SM — "+ Add" promotes one
+        # into the shared bucket where the Discuss button lives
+        beat(sm, "Stage results stay private — pick what the team sees", 2)
+        sm.locator("li", has_text="DEMO-1").get_by_role(
+            "button", name="+ Add").click()
+        sm.get_by_role("button", name="Discuss").first.wait_for(
+            timeout=20000)
+
         # ---- discuss (refining) ----
         beat(sm, "Discuss first — cards stay hidden, nobody anchors", 2)
         n = chat_len(sm)
@@ -189,7 +197,8 @@ def run():
 
         n = chat_len(sm)
         dev.get_by_placeholder(re.compile("Chat as")).fill(
-            "change the title to 'Sign in with enterprise SSO (Okta)'")
+            "please update the summary to 'Sign in with enterprise "
+            "SSO (Okta)'")
         dev.get_by_placeholder(re.compile("Chat as")).press("Enter")
         pulse_new_chat(sm, n)
         time.sleep(10)
@@ -234,7 +243,8 @@ def run():
                 sm.locator("div.fixed.inset-0 button").first.click()
                 time.sleep(1)
                 sm.get_by_placeholder(re.compile("Chat as")).fill(
-                    "please update the summary to mention enterprise SSO")
+                    "update the summary to 'Sign in with enterprise "
+                    "SSO (Okta)' and add a 'sso' label")
                 sm.get_by_placeholder(re.compile("Chat as")).press("Enter")
                 time.sleep(15)
         time.sleep(2)
