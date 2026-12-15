@@ -169,6 +169,9 @@ export default function Room({
           setError(msg.message ?? 'Something went wrong')
           setAsking(false)
           setAwaiting(false) // e.g. the SM declined — back to the form
+          // denials clear the review modal's spinner too — a refused
+          // "review" must not leave it analyzing forever
+          setAnalyzing(false)
           setTimeout(() => setError(null), 4000)
         }
         if (msg.event === 'whisper' && msg.message) {
@@ -247,6 +250,9 @@ export default function Room({
       // link. Anything else is a dropped connection worth retrying.
       ws.onclose = (e) => {
         setAsking(false)
+        // anything sent on the dying socket lost its response with it —
+        // don't leave the review modal analyzing into the reconnect
+        setAnalyzing(false)
         if (closedByUs) return
         // a STALE socket's close (StrictMode remount, superseded retry)
         // must not clear a newer live connection's ref — guard by
@@ -332,6 +338,20 @@ export default function Room({
   // voice output lives in hooks/useAgentVoice + ../voice — delete to remove
   useAgentVoice(tts, round?.agent_log ?? state?.agent_log, whispers)
 
+  // failsafe — a request whose response never arrives (backend restart
+  // mid-flight, hung model call, a restore that doesn't know about the
+  // ask) must not spin forever; surface it and let the SM retry
+  useEffect(() => {
+    if (!asking && !analyzing) return
+    const t = window.setTimeout(() => {
+      setAsking(false)
+      setAnalyzing(false)
+      flashError('No response from the Pilot — try again.')
+    }, 90_000)
+    return () => window.clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [asking, analyzing])
+
   const send = (payload: object) => {
     const ws = wsRef.current
     if (ws?.readyState === WebSocket.OPEN) {
@@ -341,6 +361,7 @@ export default function Room({
     // dead socket — never leave a spinner running on a send that
     // went nowhere; the reconnect loop is already working
     setAsking(false)
+    setAnalyzing(false)
     flashError('Not connected — retry in a moment.')
   }
 
@@ -627,7 +648,12 @@ export default function Room({
           droppedIds={droppedIds}
           setDroppedIds={setDroppedIds}
           send={send}
-          onClose={() => setReviewOpen(false)}
+          onClose={() => {
+            setReviewOpen(false)
+            // dismissing mid-analysis abandons the wait — else the
+            // failsafe fires a stale "no response" toast later on
+            setAnalyzing(false)
+          }}
         />
       )}
     </div>

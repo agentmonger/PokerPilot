@@ -133,7 +133,7 @@ class ClientMessage(BaseModel):
     # join | search | add_ticket | create_ticket | pick | close |
     # remove | clear | vote | approve | adjust | propose | chat |
     # delegate | accept_delegate | decline_delegate | claim_sm | kick |
-    # approve_join | deny_join | end_session
+    # approve_join | deny_join | revote | end_session
     action: str
     name: Optional[str] = None
     uid: Optional[str] = None             # join: per-tab identity token

@@ -145,3 +145,110 @@ def test_session_stats_count_preestimated_tickets(meeting):
         assert len(preset) == 2
 
     run(t())
+
+
+def test_revote_clears_votes_and_reopens_deck(meeting):
+    """Spread didn't converge — SM wipes the deck on the same ticket."""
+    async def t():
+        boss, dev, sam, rnd = await _round3(meeting)
+        await meeting.handle(dev, msg("vote", value=3))
+        await meeting.handle(sam, msg("vote", value=8))
+        assert rnd.state.phase == SessionPhase.REVEALED
+        await meeting.handle(boss, msg("revote"))
+        assert rnd.state.phase == SessionPhase.VOTING
+        assert rnd.state.votes == {}
+        assert rnd.state.proposed_points is None
+
+    run(t())
+
+
+def test_revote_clears_proposal_too(meeting):
+    """A proposal the SM doesn't buy gets the same reset."""
+    async def t():
+        boss, dev, sam, rnd = await _round3(meeting)
+        await meeting.handle(dev, msg("vote", value=3))
+        await meeting.handle(sam, msg("vote", value=8))
+        rnd.state.phase = SessionPhase.PROPOSED
+        rnd.state.proposed_points = 5
+        rnd.state.proposed_comment = "team agreed 5"
+        await meeting.handle(boss, msg("revote"))
+        assert rnd.state.phase == SessionPhase.VOTING
+        assert rnd.state.proposed_points is None
+        assert rnd.state.proposed_comment is None
+
+    run(t())
+
+
+def test_revote_sm_only(meeting):
+    async def t():
+        boss, dev, sam, rnd = await _round3(meeting)
+        await meeting.handle(dev, msg("vote", value=3))
+        dev.clear()
+        await meeting.handle(dev, msg("revote"))
+        assert dev.errors()
+        assert rnd.state.votes == {"dev": 3}
+
+    run(t())
+
+
+def test_revote_noop_when_nothing_to_redo(meeting):
+    """REFINING has no votes; COMMITTED already reached Jira — both
+    ignore revote instead of corrupting the round."""
+    async def t():
+        boss, dev, sam, rnd = await _round3(meeting)
+        rnd.state.phase = SessionPhase.REFINING
+        boss.clear()
+        await meeting.handle(boss, msg("revote"))
+        assert rnd.state.phase == SessionPhase.REFINING
+        assert boss.errors() == []
+        rnd.state.phase = SessionPhase.COMMITTED
+        rnd.state.committed = True
+        await meeting.handle(boss, msg("revote"))
+        assert rnd.state.phase == SessionPhase.COMMITTED
+
+    run(t())
+
+
+def test_revote_mid_voting_resets_partial_deck(meeting):
+    """SM catches a miscast card before reveal — the partial deck
+    resets without waiting for everyone."""
+    async def t():
+        boss, dev, sam, rnd = await _round3(meeting)
+        await meeting.handle(dev, msg("vote", value=3))
+        assert rnd.state.phase == SessionPhase.VOTING
+        await meeting.handle(boss, msg("revote"))
+        assert rnd.state.phase == SessionPhase.VOTING
+        assert rnd.state.votes == {}
+        await meeting.handle(dev, msg("vote", value=5))
+        await meeting.handle(sam, msg("vote", value=5))
+        assert rnd.state.phase == SessionPhase.REVEALED
+
+    run(t())
+
+
+def test_review_without_round_reports_error(meeting):
+    """The modal waits on `reviewed` for its spinner — a refusal must
+    come back as an error, not a silent no-op that strands it."""
+    async def t():
+        boss = await join_as(meeting, "boss", uid="u1", sm=True)
+        await admit_all(meeting, boss)
+        boss.clear()
+        await meeting.handle(boss, msg("review"))
+        assert boss.errors()
+
+    run(t())
+
+
+def test_after_revote_deck_works_again(meeting):
+    """The round resumes the phase machine — second deck reveals."""
+    async def t():
+        boss, dev, sam, rnd = await _round3(meeting)
+        await meeting.handle(dev, msg("vote", value=3))
+        await meeting.handle(sam, msg("vote", value=8))
+        await meeting.handle(boss, msg("revote"))
+        await meeting.handle(dev, msg("vote", value=5))
+        await meeting.handle(sam, msg("vote", value=5))
+        assert rnd.state.phase == SessionPhase.REVEALED
+        assert rnd.state.votes == {"dev": 5, "sam": 5}
+
+    run(t())

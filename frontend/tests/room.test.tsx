@@ -760,3 +760,89 @@ describe('search staging', () => {
     expect(ws.last()).toMatchObject({ action: 'clear' })
   })
 })
+
+describe('revote', () => {
+  const roundState = (phase: string, votes: Record<string, number> = {}) =>
+    state({
+      tickets: [ticket('SCRUM-1')],
+      rounds: { 'SCRUM-1': round({ phase, votes }) },
+      active_ticket: 'SCRUM-1',
+    })
+
+  it('SM sees Revote on a revealed spread and it sends revote', async () => {
+    const ws = await joinAndEnter('boss')
+    pushState(ws, roundState('revealed', { dev: 3, sam: 8 }))
+    fireEvent.click(screen.getByRole('button', { name: 'Revote' }))
+    expect(ws.last()).toEqual({ action: 'revote' })
+  })
+
+  it('shows during voting (reset miscast cards) and on a proposal', async () => {
+    const ws = await joinAndEnter('boss')
+    pushState(ws, roundState('voting', { dev: 3 }))
+    expect(screen.getByRole('button', { name: 'Revote' })).toBeTruthy()
+    pushState(ws, roundState('proposed', { dev: 3, sam: 8 }))
+    expect(screen.getByRole('button', { name: 'Revote' })).toBeTruthy()
+  })
+
+  it('hidden before cards open and after commit', async () => {
+    const ws = await joinAndEnter('boss')
+    pushState(ws, roundState('refining'))
+    expect(screen.queryByRole('button', { name: 'Revote' })).toBeNull()
+    pushState(ws, roundState('committed', { dev: 5 }))
+    expect(screen.queryByRole('button', { name: 'Revote' })).toBeNull()
+  })
+
+  it('voters never see it', async () => {
+    const ws = await joinAndEnter('dev')
+    pushState(ws, roundState('revealed', { dev: 3, sam: 8 }))
+    expect(screen.queryByRole('button', { name: 'Revote' })).toBeNull()
+  })
+})
+
+describe('review modal', () => {
+  it('a refused review clears the analyzing spinner', async () => {
+    // the spinner only resolves on `reviewed` — a refusal arrives as
+    // `error` and must not leave the modal analyzing forever
+    const ws = await joinAndEnter('boss')
+    pushState(
+      ws,
+      state({
+        tickets: [ticket('SCRUM-1')],
+        rounds: { 'SCRUM-1': round({ phase: 'refining' }) },
+        active_ticket: 'SCRUM-1',
+      })
+    )
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Review changes' })
+    )
+    expect(ws.last()).toEqual({ action: 'review' })
+    expect(screen.getByText(/Analyzing the discussion/)).toBeTruthy()
+    act(() =>
+      ws.receive({
+        event: 'error',
+        message: 'No open round to review.',
+      })
+    )
+    expect(screen.queryByText(/Analyzing the discussion/)).toBeNull()
+  })
+
+  it('a dropped socket clears the analyzing spinner', async () => {
+    // the review request rode the socket that died — its `reviewed`
+    // is gone for good, so the close itself must clear the spinner
+    const ws = await joinAndEnter('boss')
+    pushState(
+      ws,
+      state({
+        tickets: [ticket('SCRUM-1')],
+        rounds: { 'SCRUM-1': round({ phase: 'refining' }) },
+        active_ticket: 'SCRUM-1',
+      })
+    )
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Review changes' })
+    )
+    expect(screen.getByText(/Analyzing the discussion/)).toBeTruthy()
+    act(() => ws.onclose?.({ code: 1006 } as CloseEvent))
+    expect(screen.queryByText(/Analyzing the discussion/)).toBeNull()
+  })
+})

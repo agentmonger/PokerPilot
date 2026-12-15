@@ -65,7 +65,7 @@ _MAX_RESULTS = 512       # SM's staging map — one sloppy JQL can return
 _EXPENSIVE = frozenset(
     {
         "search", "chat", "pick", "close", "propose", "approve",
-        "adjust", "estimate", "review", "submit_changes",
+        "adjust", "estimate", "revote", "review", "submit_changes",
         "approve_change", "reject_change", "kick", "end_session",
         "create_ticket",
     }
@@ -747,6 +747,7 @@ class Meeting:
                 "approve_change": self._approve_change,
                 "reject_change": self._reject_change,
                 "estimate": self._estimate,
+                "revote": self._revote,
                 "review": self._review,
                 "submit_changes": self._submit_changes,
             }.get(msg.action)
@@ -1602,12 +1603,46 @@ class Meeting:
         )
         await rnd.push_agent(result["discussion"])
 
+    async def _revote(self, ws: WebSocket, msg: ClientMessage) -> None:
+        """Votes revealed/queued but the spread didn't converge — wipe
+        them and open the deck again on the same ticket. Allowed any
+        time votes might exist (mid-vote reset counts too); REFINING
+        has nothing to redo and COMMITTED already reached Jira."""
+        name = self._connections.get(ws, "")
+        rnd = self._round()
+        if rnd is None or rnd.state.phase not in (
+            SessionPhase.VOTING,
+            SessionPhase.REVEALED,
+            SessionPhase.DISCUSSION,
+            SessionPhase.PROPOSED,
+        ):
+            return
+        if not self._is_sm(name):
+            await self._send_error(
+                ws, "Only the Scrum Master calls a revote."
+            )
+            return
+        rnd.state.votes = {}
+        rnd.state.proposed_points = None
+        rnd.state.proposed_comment = None
+        rnd.state.phase = SessionPhase.VOTING
+        await self.push_state()
+        result = await rnd._agent_turn(
+            "The Scrum Master called a revote — every vote and your "
+            "proposal are wiped. Ask the team to pick a card again; "
+            "the spread didn't converge the first time."
+        )
+        await rnd.push_agent(result["discussion"])
+
     async def _review(self, ws: WebSocket, msg: ClientMessage) -> None:
         """SM asks for the field-edit extraction over the collected
         discussion — answers the 'are we done talking?' question."""
         name = self._connections.get(ws, "")
         rnd = self._round()
         if rnd is None or rnd.state.closed:
+            # the modal is sitting on an "analyzing" spinner waiting
+            # for `reviewed` — a silent return strands it forever
+            await self._send_error(ws, "No open round to review.")
             return
         if not self._is_sm(name):
             await self._send_error(

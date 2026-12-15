@@ -219,6 +219,19 @@ export default function RoundPanel({
               ))}
             </>
           )}
+          {/* revote — the spread didn't converge; wipe the deck and
+              let the team vote again on the same ticket */}
+          {['voting', 'revealed', 'discussion', 'proposed'].includes(
+            round.phase
+          ) && (
+            <button
+              onClick={() => send({ action: 'revote' })}
+              title="Clear all votes and re-open the deck"
+              className="rounded-lg border border-amber-700/60 bg-amber-950/40 px-4 py-2 text-sm font-semibold text-amber-300 hover:bg-amber-900/40"
+            >
+              Revote
+            </button>
+          )}
           <button
             onClick={() => send({ action: 'close' })}
             className="rounded-lg bg-slate-700 px-4 py-2 text-sm font-semibold hover:bg-slate-600"
