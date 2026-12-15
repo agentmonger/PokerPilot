@@ -46,7 +46,7 @@ export default function ReviewModal({
 
   return (
     <div
-      className="fixed inset-0 z-20 flex items-center justify-center bg-black/60 p-6"
+      className="fixed inset-0 z-20 flex items-center justify-center bg-black/60 p-3 sm:p-6"
       onClick={onClose}
     >
       <div

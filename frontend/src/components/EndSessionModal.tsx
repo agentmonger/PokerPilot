@@ -23,7 +23,7 @@ export default function EndSessionModal({
   const committed = (stats?.committed.length ?? 0) > 0
   return (
     <div
-      className="fixed inset-0 z-20 flex items-center justify-center bg-black/60 p-6"
+      className="fixed inset-0 z-20 flex items-center justify-center bg-black/60 p-3 sm:p-6"
       onClick={onClose}
     >
       <div

@@ -47,8 +47,10 @@ export default function ChatPanel({
     }
   }
 
+  // lg gets the sticky full-height rail; mobile caps the log so a
+  // long session can't bury the composer below the fold
   return (
-    <div className="flex flex-col self-start rounded-xl border border-slate-800 bg-slate-900 lg:sticky lg:top-6 lg:h-[calc(100vh-6rem)]">
+    <div className="flex max-h-[60vh] flex-col self-start rounded-xl border border-slate-800 bg-slate-900 lg:sticky lg:top-6 lg:h-[calc(100vh-6rem)] lg:max-h-none">
       <div className="flex items-center justify-between border-b border-slate-800 p-3">
         <p className="text-sm font-semibold text-slate-300">{title}</p>
         <button
@@ -146,7 +148,7 @@ export default function ChatPanel({
 
       {/* chat — goes to the active round's facilitator, or the session
           log when no round is open */}
-      <div className="flex gap-2 border-t border-slate-800 p-3">
+      <div className="flex flex-wrap gap-2 border-t border-slate-800 p-3">
         <input
           value={chat}
           onChange={(e) => setChat(e.target.value)}

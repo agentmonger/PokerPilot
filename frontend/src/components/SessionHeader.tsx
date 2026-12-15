@@ -67,7 +67,7 @@ export default function SessionHeader({
   // search stay pinned while the bucket scrolls beneath them
   return (
     <div className="sticky top-0 z-10 space-y-4 bg-slate-950/95 pb-4 backdrop-blur-sm">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <div className="flex items-center gap-3">
           <h2 className="font-mono text-lg text-indigo-400">
             session {sessionId}
@@ -83,11 +83,13 @@ export default function SessionHeader({
             <span className="text-xs font-medium text-slate-400">
               Invite:
             </span>
+            {/* the URL field is desktop affordance — on a phone nobody
+                reads it; Copy + QR are the mobile invite paths */}
             <input
               readOnly
               value={window.location.href}
               onFocus={(e) => e.target.select()}
-              className="w-56 bg-transparent font-mono text-xs text-indigo-300 outline-none"
+              className="hidden w-56 bg-transparent font-mono text-xs text-indigo-300 outline-none sm:inline-block"
             />
             <button
               onClick={onCopyInvite}
@@ -296,7 +298,7 @@ export default function SessionHeader({
       {/* ticket search — SM only; results stage privately here and
           join the session's bucket only via "+ Add" on each row */}
       {isSM && (
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <select
             value=""
             onChange={(e) => setQueryInput(e.target.value)}

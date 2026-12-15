@@ -103,7 +103,9 @@ export default function TicketList({
                   : 'border-slate-800 bg-slate-900 hover:border-slate-600'
               }`}
             >
-              <div className="flex items-center gap-2">
+              {/* badges wrap on narrow screens — key+type+status+SP+
+                  phase can total ~320px, wider than a phone */}
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <span className="font-mono text-sm text-indigo-400">
                   {t.key}
                 </span>
@@ -139,8 +141,11 @@ export default function TicketList({
                   </span>
                 )}
               </div>
-              <div className="flex items-center gap-3">
-                <span className="max-w-xs truncate text-sm text-slate-300">
+              <div className="flex min-w-0 items-center gap-3">
+                {/* min-w-0 — flex children can't shrink below content
+                    width without it, so the title would push the row's
+                    buttons off-screen instead of truncating */}
+                <span className="min-w-0 max-w-xs truncate text-sm text-slate-300">
                   {t.summary}
                 </span>
                 {r?.closed ? (
