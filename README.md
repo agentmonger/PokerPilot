@@ -108,6 +108,31 @@ DEMO_MODE=0 JIRA_DOMAIN=you.atlassian.net JIRA_EMAIL=you@co.com `
 CPU works but the default 8B model is slow — a GPU helps a lot
 (uncomment the `deploy` block in `docker-compose.yml` on NVIDIA).
 
+### Exposing it to the network
+
+The compose stack already puts nginx in front of uvicorn —
+`frontend/nginx.conf` is the edge, and it ships with flood limits
+tuned to never hit humans:
+
+- **50 concurrent connections/IP** — a session holds one long-lived
+  WebSocket; covers ~15-20 people behind a shared office NAT
+- **2 req/s per IP** on `/api/`, `/ws/`, and static files (burst
+  absorbs page loads)
+- **1 req/s per IP** on the expensive POSTs — `POST /api/sessions`
+  (spawns a facilitator) and `POST /api/transcribe` (CPU audio decode)
+- **Slowloris** — request headers must land in 15s
+- Trips return **429**, same as the in-app buckets (`backend/app/ratelimit.py`)
+
+Two things to know for a real deploy:
+
+- `docker-compose.yml` sets `FORWARDED_ALLOW_IPS=*` on the backend so
+  the in-app per-IP buckets see real client IPs through the proxy. That
+  is only safe because the backend's port is **not published** — if you
+  expose `8001` directly, narrow it to your proxy's IP/subnet first.
+- There is no TLS — put the compose stack behind your HTTPS terminator
+  (or extend `nginx.conf` with a `listen 443 ssl` block) before going
+  public.
+
 ### Local dev (3 terminals)
 
 Needs the prerequisites above, plus Jira credentials (or

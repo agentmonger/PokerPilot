@@ -44,6 +44,10 @@ services:
       JIRA_API_TOKEN: ${JIRA_API_TOKEN:-}
       # empty falls back to the client's default ("ORDER BY created DESC")
       JIRA_JQL: ${JIRA_JQL:-}
+      # trust X-Forwarded-For from the nginx edge so the in-app rate
+      # limiter keys on real client IPs (backend's port is unpublished —
+      # only the proxy can reach it, so spoofing isn't reachable)
+      FORWARDED_ALLOW_IPS: "*"
     depends_on:
       ollama-init:
         condition: service_completed_successfully
