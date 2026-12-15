@@ -144,6 +144,8 @@ class ClientMessage(BaseModel):
                                          # comment on approve/adjust)
     ask: bool = False                  # search: translate via LLM first
     pm: bool = False                   # chat: private 1:1 with the facilitator
+    post_jira: bool = False            # end_session: also post wrap-up
+                                       # comments to the estimated tickets
     key: Optional[str] = None            # pick: round ticket; add_ticket:
                                          # result key to stage in bucket
     values: Optional[dict] = None        # submit_changes {id: edited};

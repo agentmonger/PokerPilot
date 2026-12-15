@@ -106,6 +106,23 @@ def _vote_summary(rnd: "Round") -> str:
     return ", ".join(f"{n}={v}" for n, v in rnd.state.votes.items())
 
 
+def _wrapup_comment(session_id: str, sm_name: str, rnd: "Round") -> str:
+    """The audit-trail comment posted to a committed ticket at session
+    end — HOW the estimate was reached, not the estimate itself (the
+    commit already wrote SP + comment; repeating them double-posts)."""
+    lines = [
+        f"Planning-poker session {session_id} — estimated at "
+        f"{rnd.state.proposed_points} SP (closed by {sm_name}).",
+    ]
+    if rnd.state.votes:
+        lines.append(f"Votes: {_vote_summary(rnd)}")
+    notes = rnd.state.discussion_notes[-10:]
+    if notes:
+        lines.append("Discussion notes:")
+        lines += [f"- {n}" for n in notes]
+    return "\n".join(lines)
+
+
 def _apply_field_to_ticket(ticket: Ticket, field: str, value: str) -> None:
     """Mirror an approved Jira field write onto the in-memory ticket —
     labels merge (the Jira write unions them), other fields replace.
@@ -1367,6 +1384,14 @@ class Meeting:
                 state=self.state,
             )
         )
+        # wrap-up comments post AFTER the room closes — N Jira writes
+        # must not hold the wrap-up screen hostage behind HTTP latency
+        if msg.post_jira:
+            committed = [
+                r for r in self._rounds.values() if r.state.committed
+            ]
+            if committed:
+                self._spawn(self._post_wrapup(committed, name))
         for sock in list(self._connections):
             try:
                 await sock.close(code=4405)
@@ -1377,6 +1402,21 @@ class Meeting:
         self._connections.clear()
         # a finished session must not resurrect on the next boot
         persist.drop(self.state.session_id)
+
+    async def _post_wrapup(self, rounds: list, sm_name: str) -> None:
+        """One wrap-up comment per committed ticket — the audit trail
+        lives on the ticket in Jira. Best-effort per ticket: a failed
+        write can't cancel the rest or break the already-ended room."""
+        for rnd in rounds:
+            body = _wrapup_comment(self.state.session_id, sm_name, rnd)
+            try:
+                await asyncio.to_thread(
+                    self._store.add_comment, rnd.ticket.key, body
+                )
+            except Exception:
+                log.exception(
+                    "wrap-up comment failed for %s", rnd.ticket.key
+                )
 
     def _session_facts(self, sm_name: str, sm_note: str | None) -> dict:
         """What the session actually did — grounds both the LLM

@@ -692,6 +692,86 @@ def test_end_session_sm_note_feeds_the_llm_not_the_output(
 
     run(t())
 
+
+def _committed_round(meeting, key="SCRUM-1", points=5):
+    """A round that committed — no agent needed, the fields that
+    matter for wrap-up are mechanical."""
+    rnd = meeting._rounds[key]
+    rnd.state.committed = True
+    rnd.state.proposed_points = points
+    rnd.state.votes = {"dev": 3, "sam": 8}
+    rnd.state.discussion_notes = ["auth flow is riskier than it looks"]
+    return rnd
+
+
+def test_end_session_post_jira_comments_each_committed_ticket(meeting):
+    """post_jira=True → every committed ticket gets its wrap-up slice:
+    SP, the vote spread, and the notes that shaped it."""
+    async def t():
+        boss = await join_as(meeting, "boss", uid="u1", sm=True)
+        rnd = await setup_round(meeting, boss)
+        _committed_round(meeting)
+        await meeting.handle(boss, msg("end_session", post_jira=True))
+        await drain(meeting)
+        comments = meeting._store.get_ticket("SCRUM-1").comments
+        wrap = next(c for c in comments if "Planning-poker session" in c)
+        assert "5 SP" in wrap
+        assert meeting.state.session_id in wrap
+        assert "dev=3, sam=8" in wrap
+        assert "auth flow is riskier" in wrap
+        assert rnd.state.committed
+
+    run(t())
+
+
+def test_end_session_post_jira_skips_uncommitted_rounds(meeting):
+    """A closed-but-uncommitted round has no estimate to audit —
+    nothing posts for it."""
+    async def t():
+        boss = await join_as(meeting, "boss", uid="u1", sm=True)
+        await setup_round(meeting, boss)
+        meeting._rounds["SCRUM-1"].state.closed = True
+        await meeting.handle(boss, msg("end_session", post_jira=True))
+        await drain(meeting)
+        assert meeting._store.get_ticket("SCRUM-1").comments == []
+
+    run(t())
+
+
+def test_end_session_without_post_jira_posts_nothing(meeting):
+    """Unchecked box → no Jira writes at all."""
+    async def t():
+        boss = await join_as(meeting, "boss", uid="u1", sm=True)
+        await setup_round(meeting, boss)
+        _committed_round(meeting)
+        await meeting.handle(boss, msg("end_session"))
+        await drain(meeting)
+        assert meeting._store.get_ticket("SCRUM-1").comments == []
+
+    run(t())
+
+
+def test_wrapup_comment_failure_does_not_cancel_the_rest(meeting):
+    """One failing ticket write can't eat the others' audit trail."""
+    async def t():
+        boss = await join_as(meeting, "boss", uid="u1", sm=True)
+        await setup_round(meeting, boss)
+        _committed_round(meeting)
+        # a second committed round on another ticket
+        r2 = await setup_round(meeting, boss, key="SCRUM-2")
+        _committed_round(meeting, key="SCRUM-2", points=8)
+        real = meeting._store.add_comment
+        def flaky(key, body):
+            if key == "SCRUM-1":
+                raise RuntimeError("jira down")
+            return real(key, body)
+        meeting._store.add_comment = flaky
+        await meeting.handle(boss, msg("end_session", post_jira=True))
+        await drain(meeting)
+        assert meeting._store.get_ticket("SCRUM-2").comments
+
+    run(t())
+
 # ---------- background facilitator turns (latency refactor) ----------
 
 def test_chat_line_broadcasts_before_the_reply(meeting):

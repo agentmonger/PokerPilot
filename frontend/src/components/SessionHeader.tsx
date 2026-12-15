@@ -120,9 +120,15 @@ export default function SessionHeader({
         <EndSessionModal
           participants={state?.participants.length ?? 0}
           stats={stats}
-          onConfirm={(note) => {
+          onConfirm={(note, postJira) => {
             setShowEnd(false)
-            send({ action: 'end_session', text: note || undefined })
+            send({
+              action: 'end_session',
+              text: note || undefined,
+              // key omitted unless posting — backend default false
+              // covers it and the payload stays clean
+              ...(postJira ? { post_jira: true } : {}),
+            })
           }}
           onClose={() => setShowEnd(false)}
         />

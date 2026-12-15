@@ -109,6 +109,69 @@ describe('end session', () => {
     })
   })
 
+  const committedState = () =>
+    state({
+      rounds: {
+        'SCRUM-1': {
+          ticket_key: 'SCRUM-1',
+          phase: 'committed',
+          votes: { dev: 5 },
+          discussion_notes: [],
+          proposed_points: 5,
+          proposed_comment: null,
+          agent_log: [],
+          last_chat_at: null,
+          idle_review_sec: 30,
+          committed: true,
+          closed: false,
+        },
+      },
+    })
+
+  it('committed tickets offer the Jira wrap-up — checked by default', async () => {
+    const ws = await joinAndEnter('boss')
+    act(() => ws.receive({ event: 'state', state: committedState() }))
+    fireEvent.click(screen.getByTitle(/End the session for everyone/))
+    expect(
+      screen.getByText(/Post a wrap-up comment to each estimated ticket/)
+    ).toBeTruthy()
+    fireEvent.click(
+      screen.getAllByRole('button', { name: 'End session' }).at(-1)!
+    )
+    expect(ws.last()).toEqual({
+      action: 'end_session',
+      post_jira: true,
+    })
+  })
+
+  it('unchecking the wrap-up omits post_jira entirely', async () => {
+    const ws = await joinAndEnter('boss')
+    act(() => ws.receive({ event: 'state', state: committedState() }))
+    fireEvent.click(screen.getByTitle(/End the session for everyone/))
+    fireEvent.click(
+      screen.getByLabelText(
+        /Post a wrap-up comment to each estimated ticket/
+      )
+    )
+    fireEvent.click(
+      screen.getAllByRole('button', { name: 'End session' }).at(-1)!
+    )
+    expect(ws.last()).toEqual({ action: 'end_session' })
+  })
+
+  it('no committed tickets — no wrap-up offer, no flag', async () => {
+    const ws = await joinAndEnter('boss')
+    act(() => ws.receive({ event: 'state', state: state() }))
+    fireEvent.click(screen.getByTitle(/End the session for everyone/))
+    expect(
+      screen.queryByText(/Post a wrap-up comment to each estimated ticket/)
+    ).toBeNull()
+    fireEvent.click(
+      screen.getAllByRole('button', { name: 'End session' }).at(-1)!
+    )
+    expect(ws.last()).toEqual({ action: 'end_session' })
+  })
+
   it('Keep going dismisses the modal — no send, room alive', async () => {
     const ws = await joinAndEnter('boss')
     act(() => ws.receive({ event: 'state', state: state() }))

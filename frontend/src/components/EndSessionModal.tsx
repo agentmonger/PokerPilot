@@ -15,10 +15,12 @@ export default function EndSessionModal({
 }: {
   participants: number
   stats: SessionStats | null
-  onConfirm: (note: string) => void
+  onConfirm: (note: string, postJira: boolean) => void
   onClose: () => void
 }) {
   const [note, setNote] = useState('')
+  const [postJira, setPostJira] = useState(true)
+  const committed = (stats?.committed.length ?? 0) > 0
   return (
     <div
       className="fixed inset-0 z-20 flex items-center justify-center bg-black/60 p-6"
@@ -62,6 +64,23 @@ export default function EndSessionModal({
             sees.
           </p>
         </div>
+        {committed && (
+          <label className="flex cursor-pointer items-start gap-2 text-sm text-slate-300">
+            <input
+              type="checkbox"
+              checked={postJira}
+              onChange={(e) => setPostJira(e.target.checked)}
+              className="mt-0.5 accent-indigo-500"
+            />
+            <span>
+              Post a wrap-up comment to each estimated ticket
+              <span className="block text-xs text-slate-500">
+                SP + votes + discussion notes land on the ticket in Jira —
+                the audit trail of how the estimate was reached.
+              </span>
+            </span>
+          </label>
+        )}
         <div className="flex justify-end gap-2">
           <button
             onClick={onClose}
@@ -70,7 +89,7 @@ export default function EndSessionModal({
             Keep going
           </button>
           <button
-            onClick={() => onConfirm(note.trim())}
+            onClick={() => onConfirm(note.trim(), postJira && committed)}
             className="rounded-md bg-rose-700 px-4 py-1.5 text-sm font-semibold text-white hover:bg-rose-600"
           >
             End session
