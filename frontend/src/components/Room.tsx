@@ -65,6 +65,9 @@ export default function Room({
   const [copied, setCopied] = useState(false)
   const [queryInput, setQueryInput] = useState('')
   const [asking, setAsking] = useState(false)
+  // SM's private staging — search hits live here until "+ Add" promotes
+  // one into the shared bucket; null = no search run yet / dismissed
+  const [results, setResults] = useState<Ticket[] | null>(null)
   // a closed round the user opened to inspect its log (active round wins)
   const [viewing, setViewing] = useState<string | null>(null)
   // a ticket being browsed (read-only peek) — any participant can
@@ -178,6 +181,12 @@ export default function Room({
         // batch submit came back — show the result inside the modal
         if (msg.event === 'changes_applied' && msg.message) {
           setApplyResult(msg.message)
+        }
+        // search hits are a private staging list for the SM — they land
+        // here, not in state.tickets, until "+ Add" promotes one
+        if (msg.event === 'search_results') {
+          setAsking(false)
+          setResults(msg.tickets ?? [])
         }
         // SM ended the room — the wrap-up carries the attendance list;
         // the socket's 4405 close lands right after this
@@ -519,6 +528,8 @@ export default function Room({
           asking={asking}
           onSearch={search}
           onError={flashError}
+          results={results}
+          onClearResults={() => setResults(null)}
         />
 
         {/* ticket list — shared across the session; SM clicks to open a round */}

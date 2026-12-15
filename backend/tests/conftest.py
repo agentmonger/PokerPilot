@@ -203,11 +203,20 @@ def participant(meeting: Meeting, name: str):
     return next((p for p in meeting.state.participants if p.name == name), None)
 
 
+async def stage(meeting: Meeting, ws: FakeWS, *keys: str) -> None:
+    """Search + add_ticket: the two-step flow that lands tickets in the
+    bucket — a search alone only fills the SM's private staging list."""
+    await meeting.handle(ws, msg("search", text="project = SCRUM"))
+    ws.clear()  # drop search_results/state pushes the test won't read
+    for k in keys:
+        await meeting.handle(ws, msg("add_ticket", key=k))
+
+
 async def setup_round(
     meeting: Meeting, sm_ws: FakeWS, key: str = "SCRUM-1"
 ):
-    """Search the bucket, discuss a ticket, open voting on it."""
-    await meeting.handle(sm_ws, msg("search", text="project = SCRUM"))
+    """Stage a ticket in the bucket, discuss it, open voting on it."""
+    await stage(meeting, sm_ws, key)
     await meeting.handle(sm_ws, msg("pick", key=key))
     # pick opens REFINING (discussion) — estimate moves to VOTING
     await meeting.handle(sm_ws, msg("estimate"))

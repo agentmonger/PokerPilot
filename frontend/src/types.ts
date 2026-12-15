@@ -94,9 +94,13 @@ export interface ServerMessage {
     | 'joined'
     | 'reviewed'
     | 'changes_applied'
+    | 'search_results'
     | 'session_ended'
   state?: SessionState
   message?: string
+  // search_results: SM-private staging — never broadcast; add_ticket
+  // promotes one of these into the shared bucket (state.tickets)
+  tickets?: Ticket[]
   // session_ended carries everyone who joined during the session —
   // leavers get credit on the wrap-up screen too
   names?: string[]

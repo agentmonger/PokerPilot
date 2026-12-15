@@ -1,6 +1,6 @@
 """Join gating: SM approval, uid reattach, name-collision suffixing."""
 from conftest import (
-    admit_all, join_as, msg, names, participant, run,
+    admit_all, join_as, msg, names, participant, run, stage,
 )
 
 
@@ -130,7 +130,7 @@ def test_leaderless_session_admits_directly(meeting):
 def test_pending_socket_cannot_vote_or_chat(meeting):
     async def t():
         boss = await join_as(meeting, "boss", uid="u1", sm=True)
-        await meeting.handle(boss, msg("search", text="x"))
+        await stage(meeting, boss, "SCRUM-1")
         await meeting.handle(boss, msg("pick", key="SCRUM-1"))
         dev = await join_as(meeting, "dev", uid="u2")  # pending, not admitted
         dev.clear()

@@ -10,7 +10,7 @@ from app.models import SessionPhase, TicketChange, TicketType
 from app.ws import RoomManager
 from conftest import (
     FakeStore, FakeWS, admit_all, join_as, msg, run,
-    setup_round,
+    setup_round, stage,
 )
 
 
@@ -361,7 +361,7 @@ def test_approve_commits_and_broadcasts(meeting, monkeypatch):
 def test_pick_same_round_is_noop(meeting):
     async def t():
         boss = await join_as(meeting, "boss", uid="u1", sm=True)
-        await meeting.handle(boss, msg("search", text="x"))
+        await stage(meeting, boss, "SCRUM-1")
         await meeting.handle(boss, msg("pick", key="SCRUM-1"))
         boss.clear()
         await meeting.handle(boss, msg("pick", key="SCRUM-1"))

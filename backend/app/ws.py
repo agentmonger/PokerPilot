@@ -56,6 +56,8 @@ _LOG_CAP = 500           # agent_log entries kept + broadcast per event
 _MAX_PENDING = 20        # join requests queued on the SM at once
 _MAX_SOCKETS = 100       # live sockets per room (pending + members)
 _MAX_MEMBERS = 64        # admitted participants per room
+_MAX_RESULTS = 512       # SM's staging map — one sloppy JQL can return
+                         # thousands of rows; keep the newest keys only
 
 # actions that fan out to the LLM or Jira — one bored socket must not be
 # able to spin paid/slow calls; these get a tighter bucket than the rest
@@ -355,6 +357,10 @@ class Meeting:
         # every name ever admitted — the wrap-up credits people who
         # left early too, not just whoever is still connected
         self._attendance: set[str] = set()
+        # SM's private staging — every ticket search ever returned,
+        # keyed for `add_ticket` lookup; never broadcast, so a bored
+        # SM's queries can't leak into the shared session state
+        self._results: dict[str, Ticket] = {}
         # per-socket abuse limits — a flood of messages (or of the ones
         # that spin LLM/Jira calls) gets throttled before it costs us
         self._msg_rl = RateLimiter(
@@ -650,6 +656,7 @@ class Meeting:
             handler = {
                 "join": self._join,
                 "search": self._search,
+                "add_ticket": self._add_ticket,
                 "create_ticket": self._create_ticket,
                 "pick": self._pick,
                 "close": self._close,
@@ -966,12 +973,48 @@ class Meeting:
                 ws, f"Ticket query failed ({jql}): {e}"
             )
             return
-        # searches ADD to the bucket (dedupe by key) — the SM builds the
-        # session's agenda incrementally; remove/clear prune it
-        have = {t.key for t in self.state.tickets}
-        self.state.tickets.extend(t for t in tickets if t.key not in have)
+        # results are a PRIVATE staging list for the SM — they never
+        # join state.tickets; `add_ticket` promotes one into the bucket,
+        # which is the only ticket list the session sees. The map
+        # accumulates so a result from an earlier search still adds
+        # after a newer query replaced the visible list.
+        self._results.update((t.key, t) for t in tickets)
+        # dicts keep insertion order — drop the oldest staged keys so a
+        # runaway backlog query can't pin thousands of Tickets in memory
+        for k in list(self._results)[:-_MAX_RESULTS]:
+            del self._results[k]
         self.state.last_query = jql or "project backlog (default)"
-        await self.push_state()
+        await ws.send_text(
+            ServerMessage(
+                event="search_results",
+                tickets=tickets,
+                message=self.state.last_query,
+            ).model_dump_json()
+        )
+        await self.push_state()  # last_query changed
+
+    async def _add_ticket(
+        self, ws: WebSocket, msg: ClientMessage
+    ) -> None:
+        """Promote one search result into the shared bucket — the only
+        path by which a searched ticket enters the session's discussion
+        list. msg.key = a key from the SM's staging results."""
+        name = await self._require_sm(ws, "add tickets")
+        if name is None:
+            return
+        key = (msg.key or "").strip()
+        if not key or len(key) > MAX_QUERY_LEN:
+            await self._send_error(ws, "A ticket key is required.")
+            return
+        t = self._results.get(key)
+        if t is None:
+            await self._send_error(
+                ws, f"{key} isn't in your search results — search again."
+            )
+            return
+        if all(x.key != key for x in self.state.tickets):
+            self.state.tickets.append(t)
+            await self.push_state()
 
     async def _create_ticket(
         self, ws: WebSocket, msg: ClientMessage

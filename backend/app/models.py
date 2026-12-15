@@ -109,8 +109,10 @@ class SessionState(BaseModel):
     every client on each state event."""
     session_id: str
     participants: list[Participant] = Field(default_factory=list)
-    tickets: list[Ticket] = Field(default_factory=list)  # SM's last search
-    last_query: str = ""                    # JQL that produced `tickets`
+    # the bucket — tickets the SM staged for discussion; search results
+    # stay SM-private until `add_ticket` promotes one here
+    tickets: list[Ticket] = Field(default_factory=list)
+    last_query: str = ""                    # JQL the SM last ran
     active_ticket: Optional[str] = None     # ticket with an open round
     rounds: dict[str, RoundState] = Field(default_factory=dict)
     agent_log: list[str] = Field(default_factory=list)  # session-level lines
@@ -128,9 +130,9 @@ class SessionState(BaseModel):
 
 class ClientMessage(BaseModel):
     """Everything a browser client can send."""
-    # join | search | create_ticket | pick | close | remove | clear |
-    # vote | approve | adjust | propose | chat | delegate |
-    # accept_delegate | decline_delegate | claim_sm | kick |
+    # join | search | add_ticket | create_ticket | pick | close |
+    # remove | clear | vote | approve | adjust | propose | chat |
+    # delegate | accept_delegate | decline_delegate | claim_sm | kick |
     # approve_join | deny_join | end_session
     action: str
     name: Optional[str] = None
@@ -142,7 +144,8 @@ class ClientMessage(BaseModel):
                                          # comment on approve/adjust)
     ask: bool = False                  # search: translate via LLM first
     pm: bool = False                   # chat: private 1:1 with the facilitator
-    key: Optional[str] = None            # pick: ticket to open a round on
+    key: Optional[str] = None            # pick: round ticket; add_ticket:
+                                         # result key to stage in bucket
     values: Optional[dict] = None        # submit_changes {id: edited};
                                          # create_ticket {summary, desc,
                                          # issue_type}
@@ -151,10 +154,14 @@ class ClientMessage(BaseModel):
 
 class ServerMessage(BaseModel):
     """Everything the server pushes to clients."""
-    # state | agent | error | committed | whisper | joined | session_ended
+    # state | agent | error | committed | whisper | joined |
+    # search_results | session_ended
     event: str
     state: Optional[SessionState] = None
     message: Optional[str] = None
+    # search_results: SM-private staging list — never broadcast, only
+    # `add_ticket` promotes one of these into the shared bucket
+    tickets: Optional[list[Ticket]] = None
     # session_ended: everyone who joined during the session's life —
     # the wrap-up screen credits leavers too, not just the final roster
     names: Optional[list[str]] = None

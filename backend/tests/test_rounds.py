@@ -2,7 +2,8 @@
 propose/approve/adjust/commit, whispers, chat."""
 from app.models import SessionPhase
 from conftest import (
-    FakeWS, admit_all, join_as, msg, names, participant, run, setup_round,
+    FakeWS, admit_all, join_as, msg, names, participant, run,
+    setup_round, stage,
 )
 
 
@@ -132,7 +133,7 @@ def test_session_stats_count_preestimated_tickets(meeting):
     """Tickets that came in with SP belong in the accounting."""
     async def t():
         boss = await join_as(meeting, "boss", uid="u1", sm=True)
-        await meeting.handle(boss, msg("search", text="x"))
+        await stage(meeting, boss, "SCRUM-4", "SCRUM-5")
         keys = [t.key for t in meeting.state.tickets]
         # SCRUM-4/5 ship pre-estimated in FakeStore
         assert "SCRUM-4" in keys and "SCRUM-5" in keys

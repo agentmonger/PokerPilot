@@ -1,6 +1,7 @@
 """Role management: delegation offer/accept/decline, claim_sm, kick."""
 from conftest import (
     FakeWS, admit_all, join_as, msg, names, participant, run,
+    stage,
 )
 
 
@@ -89,7 +90,7 @@ def test_kick_removes_and_closes_socket(meeting):
 def test_kick_drops_votes(meeting):
     async def t():
         boss, dev, sam = await _three(meeting)
-        await meeting.handle(boss, msg("search", text="x"))
+        await stage(meeting, boss, "SCRUM-1")
         await meeting.handle(boss, msg("pick", key="SCRUM-1"))
         await meeting.handle(boss, msg("estimate"))
         await meeting.handle(dev, msg("vote", value=5))

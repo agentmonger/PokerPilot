@@ -4,6 +4,7 @@ approves each one, nothing reaches Jira without an Apply click."""
 from app.models import SessionPhase, TicketChange
 from conftest import (
     admit_all, join_as, msg, participant, run, setup_round,
+    stage,
 )
 
 
@@ -313,7 +314,7 @@ def test_queue_accepts_dicts_and_models(meeting):
 
 async def _open_refining(meeting, boss):
     """Pick without estimate — the round sits in REFINING."""
-    await meeting.handle(boss, msg("search", text="project = SCRUM"))
+    await stage(meeting, boss, "SCRUM-1")
     await meeting.handle(boss, msg("pick", key="SCRUM-1"))
     return meeting._rounds["SCRUM-1"]
 

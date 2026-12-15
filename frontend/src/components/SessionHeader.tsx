@@ -1,7 +1,7 @@
 // Copyright (C) 2026 PokerPilot contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useState } from 'react'
-import type { SessionState } from '../types'
+import type { SessionState, Ticket } from '../types'
 import { looksLikeJQL } from '../lib/jql'
 import type { Send, SessionStats } from '../lib/session'
 import VoiceBar from './VoiceBar'
@@ -34,6 +34,8 @@ export default function SessionHeader({
   asking,
   onSearch,
   onError,
+  results,
+  onClearResults,
 }: {
   sessionId: string
   myName: string
@@ -51,6 +53,8 @@ export default function SessionHeader({
   asking: boolean
   onSearch: (text: string, ask?: boolean) => void
   onError: (m: string) => void
+  results: Ticket[] | null
+  onClearResults: () => void
 }) {
   // ending the room closes it for EVERYONE — a modal stops the
   // click-and-go SM and spells out what wraps before it's gone
@@ -255,7 +259,8 @@ export default function SessionHeader({
         </div>
       )}
 
-      {/* ticket search — SM only; results broadcast to the whole session */}
+      {/* ticket search — SM only; results stage privately here and
+          join the session's bucket only via "+ Add" on each row */}
       {isSM && (
         <div className="flex gap-2">
           <select
@@ -305,6 +310,66 @@ export default function SessionHeader({
         <p className="-mt-2 font-mono text-xs text-slate-500">
           ran: {state.last_query}
         </p>
+      )}
+
+      {/* staging list — SM-only scratch space between "search Jira" and
+          "this is on today's agenda"; a row joins the shared bucket
+          only when the SM adds it, so probing queries stay private */}
+      {isSM && results !== null && (
+        <div className="rounded-lg border border-slate-700 bg-slate-900/60 p-2">
+          <div className="mb-1 flex items-center justify-between px-1">
+            <span className="text-xs font-medium text-slate-400">
+              Search results — pick what goes to the bucket
+            </span>
+            <button
+              onClick={onClearResults}
+              className="text-xs text-slate-500 hover:text-slate-300"
+              title="Dismiss this staging list (tickets already added stay)"
+            >
+              Clear
+            </button>
+          </div>
+          {results.length === 0 ? (
+            <p className="px-1 pb-1 text-xs text-slate-500">
+              No tickets matched — try rephrasing or a preset.
+            </p>
+          ) : (
+            <ul className="max-h-60 space-y-1 overflow-y-auto">
+              {results.map((t) => {
+                const inBucket = !!state?.tickets.some(
+                  (x) => x.key === t.key
+                )
+                return (
+                  <li
+                    key={t.key}
+                    className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm hover:bg-slate-800/60"
+                  >
+                    <span className="shrink-0 font-mono text-xs text-indigo-300">
+                      {t.key}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-slate-200">
+                      {t.summary}
+                    </span>
+                    {inBucket ? (
+                      <span className="shrink-0 text-xs text-emerald-400">
+                        ✓ In bucket
+                      </span>
+                    ) : (
+                      <button
+                        onClick={() =>
+                          send({ action: 'add_ticket', key: t.key })
+                        }
+                        className="shrink-0 rounded bg-indigo-600/80 px-2 py-0.5 text-xs font-semibold hover:bg-indigo-500"
+                      >
+                        + Add
+                      </button>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+        </div>
       )}
     </div>
   )

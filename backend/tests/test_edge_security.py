@@ -7,7 +7,7 @@ and denied stragglers get nothing.
 """
 from app.ws import MAX_NAME_LEN, MAX_QUERY_LEN, MAX_TEXT_LEN
 from conftest import (
-    FakeWS, admit_all, join_as, msg, run,
+    FakeWS, admit_all, join_as, msg, run, stage,
 )
 
 
@@ -141,7 +141,7 @@ def test_oversized_change_value_rejected_without_writes(meeting):
 
     async def t():
         boss = await join_as(meeting, "boss", uid="u1", sm=True)
-        await meeting.handle(boss, msg("search", text="x"))
+        await stage(meeting, boss, "SCRUM-1")
         await meeting.handle(boss, msg("pick", key="SCRUM-1"))
         meeting._queue_changes(
             [

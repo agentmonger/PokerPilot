@@ -22,6 +22,9 @@ export default function TicketList({
   // two-tap confirm for removing a ticket whose round is still open —
   // a stray click shouldn't kill a live estimation
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null)
+  // emptying the whole agenda is one slip away from annoying — same
+  // arm→confirm→disarm pattern as per-ticket remove
+  const [confirmClear, setConfirmClear] = useState(false)
   // "Create new Jira ticket" — work discovered mid-refinement gets
   // filed to Jira straight from the session; it lands in the bucket
   // below so it can be picked and estimated in this meeting
@@ -52,23 +55,37 @@ export default function TicketList({
       {isSM && !!state?.tickets.length && (
         <div className="mb-2 flex items-center justify-between">
           <span className="text-xs text-slate-500">
-            {state.tickets.length} in bucket — searches add more
+            {state.tickets.length} in bucket — staged for discussion
           </span>
-          <button
-            onClick={() => send({ action: 'clear' })}
-            className="text-xs text-slate-400 hover:text-rose-300"
-          >
-            Clear bucket
-          </button>
+          {confirmClear ? (
+            <button
+              onClick={() => {
+                setConfirmClear(false)
+                send({ action: 'clear' })
+              }}
+              className="rounded bg-rose-900 px-2 py-0.5 text-xs font-semibold text-rose-200"
+            >
+              Clear {state.tickets.length} ticket
+              {state.tickets.length === 1 ? '' : 's'}?
+            </button>
+          ) : (
+            <button
+              onClick={() => {
+                setConfirmClear(true)
+                setTimeout(() => setConfirmClear(false), 3000)
+              }}
+              className="text-xs text-slate-400 hover:text-rose-300"
+            >
+              Clear bucket
+            </button>
+          )}
         </div>
       )}
       {!state?.tickets.length && (
         <p className="text-sm text-slate-500">
-          {state?.last_query
-            ? `No tickets matched "${state.last_query}" — try rephrasing or a preset.`
-            : isSM
-              ? 'Search your Jira backlog above — results are shared with the whole session.'
-              : 'Waiting for the Scrum Master to search tickets…'}
+          {isSM
+            ? 'Search Jira above, then add results to the bucket — or file a new ticket below.'
+            : 'Waiting for the Scrum Master to stage tickets…'}
         </p>
       )}
       <ul className="space-y-2">

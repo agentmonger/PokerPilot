@@ -679,3 +679,84 @@ describe('join cues', () => {
     expect(screen.queryByText(/joined$/)).toBeNull()
   })
 })
+
+describe('search staging', () => {
+  const pushResults = (ws: MockWS, tickets: Ticket[] = [ticket('SCRUM-1'), ticket('SCRUM-2')]) =>
+    act(() =>
+      ws.receive({
+        event: 'search_results',
+        tickets,
+        message: 'project = SCRUM',
+      })
+    )
+
+  it('results render in the staging panel, not the bucket', async () => {
+    const ws = await joinAndEnter('boss', { creator: true })
+    pushState(ws, state())
+    pushResults(ws)
+    expect(screen.getByText('SCRUM-1 summary')).toBeTruthy()
+    // staging only — no bucket rows until the SM adds one
+    expect(screen.getByText(/Waiting|Search Jira above/)).toBeTruthy()
+  })
+
+  it('+ Add on a result sends add_ticket; an added row shows ✓ In bucket', async () => {
+    const ws = await joinAndEnter('boss', { creator: true })
+    pushState(ws, state())
+    pushResults(ws)
+    const adds = screen.getAllByRole('button', { name: '+ Add' })
+    fireEvent.click(adds[0])
+    expect(ws.last()).toMatchObject({
+      action: 'add_ticket',
+      key: 'SCRUM-1',
+    })
+    // server lands it in the bucket — the row flips to the badge
+    pushState(ws, state({ tickets: [ticket('SCRUM-1')] }))
+    expect(screen.getByText('✓ In bucket')).toBeTruthy()
+    expect(screen.getAllByRole('button', { name: '+ Add' })).toHaveLength(1)
+  })
+
+  it('Clear dismisses the staging list', async () => {
+    const ws = await joinAndEnter('boss', { creator: true })
+    pushState(ws, state())
+    pushResults(ws)
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }))
+    expect(screen.queryByText('SCRUM-1 summary')).toBeNull()
+    // dismiss is local — nothing goes on the wire
+    expect(ws.sent.filter((m) => m.action === 'add_ticket')).toHaveLength(0)
+  })
+
+  it('a newer search replaces the panel contents', async () => {
+    const ws = await joinAndEnter('boss', { creator: true })
+    pushState(ws, state())
+    pushResults(ws)
+    pushResults(ws, [ticket('SCRUM-9')])
+    expect(screen.queryByText('SCRUM-1 summary')).toBeNull()
+    expect(screen.getByText('SCRUM-9 summary')).toBeTruthy()
+  })
+
+  it('voters never get a staging panel even if a results event arrives', async () => {
+    const ws = await joinAndEnter('dev')
+    pushState(ws, state())
+    pushResults(ws)
+    expect(
+      screen.queryByText(/pick what goes to the bucket/)
+    ).toBeNull()
+  })
+
+  it('Clear bucket arms, then sends clear on the second tap', async () => {
+    const ws = await joinAndEnter('boss', { creator: true })
+    pushState(
+      ws,
+      state({ tickets: [ticket('SCRUM-1'), ticket('SCRUM-2')] })
+    )
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Clear bucket' })
+    )
+    // armed — nothing sent yet
+    expect(ws.sent.filter((m) => m.action === 'clear')).toHaveLength(0)
+    fireEvent.click(
+      screen.getByRole('button', { name: /Clear 2 tickets\?/ })
+    )
+    expect(ws.last()).toMatchObject({ action: 'clear' })
+  })
+})
