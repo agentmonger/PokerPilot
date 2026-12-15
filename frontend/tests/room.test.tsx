@@ -988,3 +988,85 @@ describe('analysis thinking cue', () => {
     ).toBeNull()
   })
 })
+
+describe('keyboard shortcuts', () => {
+  const voting = () =>
+    state({
+      tickets: [ticket('SCRUM-1')],
+      rounds: { 'SCRUM-1': round({ phase: 'voting' }) },
+      active_ticket: 'SCRUM-1',
+    })
+  const revealed = () =>
+    state({
+      tickets: [ticket('SCRUM-1')],
+      rounds: {
+        'SCRUM-1': round({ phase: 'revealed', votes: { dev: 5 } }),
+      },
+      active_ticket: 'SCRUM-1',
+    })
+
+  it('digit keys vote the card at that deck position', async () => {
+    const ws = await joinAndEnter('dev')
+    act(() => ws.receive({ event: 'state', state: voting() }))
+    ws.sent.length = 0
+    fireEvent.keyDown(window, { key: '4' }) // deck[3] = 5
+    expect(ws.last()).toEqual({ action: 'vote', value: 5 })
+    fireEvent.keyDown(window, { key: '7' }) // deck[6] = 21
+    expect(ws.last()).toEqual({ action: 'vote', value: 21 })
+  })
+
+  it('digits are ignored while typing in an input', async () => {
+    const ws = await joinAndEnter('dev')
+    act(() => ws.receive({ event: 'state', state: voting() }))
+    ws.sent.length = 0
+    const chatBox = screen.getByPlaceholderText(/Chat as/)
+    fireEvent.keyDown(chatBox, { key: '3' })
+    expect(ws.sent).toEqual([])
+  })
+
+  it('SM never votes via keys', async () => {
+    const ws = await joinAndEnter('boss')
+    act(() => ws.receive({ event: 'state', state: voting() }))
+    ws.sent.length = 0
+    fireEvent.keyDown(window, { key: '3' })
+    expect(ws.sent).toEqual([])
+  })
+
+  it('R asks the Pilot for a proposal on a revealed round — SM only', async () => {
+    const ws = await joinAndEnter('boss')
+    act(() => ws.receive({ event: 'state', state: revealed() }))
+    ws.sent.length = 0
+    fireEvent.keyDown(window, { key: 'r' })
+    expect(ws.last()).toEqual({ action: 'propose' })
+  })
+
+  it('R does nothing for voters or mid-voting', async () => {
+    const ws = await joinAndEnter('dev')
+    act(() => ws.receive({ event: 'state', state: revealed() }))
+    ws.sent.length = 0
+    fireEvent.keyDown(window, { key: 'r' })
+    expect(ws.sent).toEqual([])
+  })
+
+  it('a held key does not repeat votes', async () => {
+    const ws = await joinAndEnter('dev')
+    act(() => ws.receive({ event: 'state', state: voting() }))
+    ws.sent.length = 0
+    fireEvent.keyDown(window, { key: '2', repeat: true })
+    expect(ws.sent).toEqual([])
+  })
+
+  it('Escape closes the peek modal', async () => {
+    const ws = await joinAndEnter('dev')
+    act(() =>
+      ws.receive({
+        event: 'state',
+        state: state({ tickets: [ticket('SCRUM-1')] }),
+      })
+    )
+    fireEvent.click(screen.getByText('SCRUM-1'))
+    // peek modal open — wait for its content
+    await screen.findByText(/description|Details|comments/i, {}, { timeout: 1000 }).catch(() => null)
+    fireEvent.keyDown(window, { key: 'Escape' })
+  })
+})

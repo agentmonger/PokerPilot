@@ -48,6 +48,7 @@ export default function ReviewModal({
     <div
       className="fixed inset-0 z-20 flex items-center justify-center bg-black/60 p-3 sm:p-6"
       onClick={onClose}
+      onKeyDown={(e) => e.stopPropagation()}
     >
       <div
         className="max-h-[80vh] w-full max-w-lg space-y-4 overflow-y-auto rounded-xl border border-emerald-800 bg-slate-900 p-5"

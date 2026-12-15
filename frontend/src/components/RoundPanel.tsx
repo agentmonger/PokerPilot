@@ -142,11 +142,12 @@ export default function RoundPanel({
             {iVoted ? 'Vote cast — waiting on the team' : 'Pick a card'}
           </p>
           <div className="flex flex-wrap gap-3">
-            {FIBONACCI_DECK.map((v) => (
+            {FIBONACCI_DECK.map((v, i) => (
               <button
                 key={v}
                 onClick={() => send({ action: 'vote', value: v })}
-                className={`h-20 w-14 rounded-xl border text-xl font-bold transition
+                title={`Vote ${v} — key ${i + 1}`}
+                className={`relative h-20 w-14 rounded-xl border text-xl font-bold transition
                   ${
                     round.votes[myName] === v
                       ? 'border-indigo-400 bg-indigo-600'
@@ -154,6 +155,12 @@ export default function RoundPanel({
                   }`}
               >
                 {v}
+                <span
+                  aria-hidden="true"
+                  className="absolute bottom-1 right-1.5 rounded bg-slate-950/60 px-1 text-[10px] font-normal text-slate-500"
+                >
+                  {i + 1}
+                </span>
               </button>
             ))}
           </div>
@@ -203,6 +210,7 @@ export default function RoundPanel({
           {(round.phase === 'revealed' || round.phase === 'discussion') && (
             <button
               onClick={() => send({ action: 'propose' })}
+              title="Ask the Pilot for an estimate — key R"
               className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold hover:bg-indigo-500"
             >
               Get proposal

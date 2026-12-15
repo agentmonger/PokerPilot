@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useEffect, useRef, useState } from 'react'
 import type { RoundState, ServerMessage, SessionState, Ticket } from '../types'
+import { FIBONACCI_DECK } from '../types'
 import { getTicket } from '../api'
 import { useAgentVoice } from '../hooks/useAgentVoice'
 import {
@@ -365,6 +366,54 @@ export default function Room({
     setAnalyzing(false)
     flashError('Not connected — retry in a moment.')
   }
+
+  // keyboard shortcuts (PP-43): digits vote the card at that deck
+  // position (1→1, 2→2, … 7→21 — positional, the hint badge on each
+  // card shows its key); R = the SM's advance-round action. Cards
+  // reveal automatically here, so "reveal" has no action to bind —
+  // propose is what moves a revealed round forward.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return
+      const el = e.target as HTMLElement | null
+      if (
+        el &&
+        (el.tagName === 'INPUT' ||
+          el.tagName === 'TEXTAREA' ||
+          el.tagName === 'SELECT' ||
+          el.isContentEditable)
+      )
+        return
+      if (!joined || ended) return
+      if (e.key === 'Escape') {
+        if (peek) setPeek(null)
+        if (reviewOpen) setReviewOpen(false)
+        return
+      }
+      if (peek || reviewOpen) return // modals own the keys
+      const n = Number(e.key)
+      if (
+        n >= 1 &&
+        n <= FIBONACCI_DECK.length &&
+        roundIsActive &&
+        round?.phase === 'voting' &&
+        !isSM
+      ) {
+        send({ action: 'vote', value: FIBONACCI_DECK[n - 1] })
+        return
+      }
+      if (
+        (e.key === 'r' || e.key === 'R') &&
+        isSM &&
+        roundIsActive &&
+        (round?.phase === 'revealed' || round?.phase === 'discussion')
+      ) {
+        send({ action: 'propose' })
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }) // re-bound each render — reads the freshest phase/role
 
   const flashError = (m: string) => {
     setError(m)
