@@ -1,8 +1,35 @@
 // Copyright (C) 2026 PokerPilot contributors
 // SPDX-License-Identifier: AGPL-3.0-only
+import { useEffect, useState } from 'react'
 import type { RoundState, Ticket } from '../types'
 import { FIBONACCI_DECK } from '../types'
 import type { Send } from '../lib/session'
+
+// the server sends a deadline ONCE; every client counts down its own
+// clock — no per-second pushes, just a local tick
+function TimerChip({ endsAt }: { endsAt: number }) {
+  const [left, setLeft] = useState(() =>
+    Math.ceil(endsAt - Date.now() / 1000)
+  )
+  useEffect(() => {
+    const id = setInterval(
+      () => setLeft(Math.ceil(endsAt - Date.now() / 1000)),
+      1000
+    )
+    return () => clearInterval(id)
+  }, [endsAt])
+  const m = Math.max(0, Math.floor(left / 60))
+  const s = Math.max(0, left % 60)
+  return (
+    <span
+      className={`font-mono text-xs font-semibold ${
+        left <= 30 ? 'text-rose-300' : 'text-slate-400'
+      }`}
+    >
+      ⏱ {m}:{String(s).padStart(2, '0')}
+    </span>
+  )
+}
 
 export default function RoundPanel({
   round,
@@ -60,9 +87,14 @@ export default function RoundPanel({
       )}
       {ticket && roundIsActive && (
         <div className="rounded-xl border border-slate-800 bg-slate-900 p-5">
-          <h3 className="text-lg font-semibold">
-            {ticket.key} — {ticket.summary}
-          </h3>
+          <div className="flex items-center justify-between gap-3">
+            <h3 className="text-lg font-semibold">
+              {ticket.key} — {ticket.summary}
+            </h3>
+            {round.timer_ends_at && (
+              <TimerChip endsAt={round.timer_ends_at} />
+            )}
+          </div>
           {ticket.description && (
             <p className="mt-2 whitespace-pre-wrap text-sm text-slate-400">
               {ticket.description}
@@ -150,6 +182,13 @@ export default function RoundPanel({
               </div>
             ))}
           </div>
+          {round.analyzing &&
+            round.phase === 'revealed' &&
+            !round.closed && (
+              <p className="mt-3 animate-pulse text-sm text-indigo-300">
+                Pilot is weighing the votes…
+              </p>
+            )}
           {round.proposed_points != null && (
             <p className="mt-3 text-indigo-300">
               Agent proposes <strong>{round.proposed_points} SP</strong>
@@ -232,6 +271,23 @@ export default function RoundPanel({
               Revote
             </button>
           )}
+          {/* timebox — optional; the deadline broadcasts once, expiry
+              nudges, never forces */}
+          <select
+            value=""
+            onChange={(e) =>
+              send({ action: 'timer', value: Number(e.target.value) })
+            }
+            title="Timebox the round — a nudge lands when it expires"
+            className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-slate-300"
+          >
+            <option value="">⏱ timer…</option>
+            <option value={60}>1 min</option>
+            <option value={120}>2 min</option>
+            <option value={180}>3 min</option>
+            <option value={300}>5 min</option>
+            <option value={0}>clear</option>
+          </select>
           <button
             onClick={() => send({ action: 'close' })}
             className="rounded-lg bg-slate-700 px-4 py-2 text-sm font-semibold hover:bg-slate-600"

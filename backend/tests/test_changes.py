@@ -109,6 +109,7 @@ def test_approve_change_writes_to_store(meeting):
         await setup_round(meeting, boss)
         meeting._queue_changes([_change(id="abc123").model_dump()])
         await meeting.handle(boss, msg("approve_change", key="abc123"))
+        await drain(meeting)  # the Jira write runs in a task now
         store = meeting._store
         assert store.field_updates == [
             ("SCRUM-1", "description", "New description text")
@@ -183,6 +184,7 @@ def test_approve_syncs_in_memory_ticket(meeting):
         rnd = await setup_round(meeting, boss)
         meeting._queue_changes([_change(id="abc123").model_dump()])
         await meeting.handle(boss, msg("approve_change", key="abc123"))
+        await drain(meeting)  # the Jira write runs in a task now
         ticket = rnd.ticket
         assert ticket.description == "New description text"
         in_bucket = next(
@@ -255,6 +257,7 @@ def test_approve_change_writes_sm_edited_value(meeting):
                 text="SM corrected the description",
             ),
         )
+        await drain(meeting)  # the Jira write runs in a task now
         assert meeting._store.field_updates == [
             ("SCRUM-1", "description", "SM corrected the description")
         ]
@@ -382,6 +385,7 @@ def test_review_runs_extraction_and_reports(meeting, monkeypatch):
         rnd._chat_log = ["dev: change the title"]
         boss.clear()
         await meeting.handle(boss, msg("review"))
+        await drain(meeting)  # extraction + `reviewed` run in a task now
         events = [m for m in boss.sent if m.get("event") == "reviewed"]
         assert events and events[-1]["message"] == "1"
         assert len(meeting.state.proposed_changes) == 1
@@ -423,6 +427,7 @@ def test_submit_changes_polishes_once_writes_all(meeting, monkeypatch):
                 dropped=["c3"],
             ),
         )
+        await drain(meeting)  # polish + writes run in a task now
         # one polish call for the ticket, both kept fields together
         assert polish_calls == [
             {"description": "edited desc", "summary": "edited title"}

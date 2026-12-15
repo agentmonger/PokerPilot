@@ -23,6 +23,8 @@ const round = (over: Partial<RoundState> = {}): RoundState => ({
   idle_review_sec: 45,
   committed: false,
   closed: false,
+  timer_ends_at: null,
+  analyzing: false,
   ...over,
 })
 

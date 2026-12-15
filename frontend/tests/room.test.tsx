@@ -74,6 +74,8 @@ const round = (over: Partial<RoundState> = {}): RoundState => ({
   idle_review_sec: 45,
   committed: false,
   closed: false,
+  timer_ends_at: null,
+  analyzing: false,
   ...over,
 })
 
@@ -861,5 +863,128 @@ describe('invite QR code', () => {
     expect(document.querySelector('svg')).toBeTruthy()
     fireEvent.click(btn)
     expect(screen.queryByText('Scan to join this session')).toBeNull()
+  })
+})
+
+describe('round timer', () => {
+  const armedRound = () =>
+    state({
+      tickets: [ticket('SCRUM-1')],
+      rounds: {
+        'SCRUM-1': round({
+          phase: 'voting',
+          timer_ends_at: Date.now() / 1000 + 125,
+        }),
+      },
+      active_ticket: 'SCRUM-1',
+    })
+
+  it('an armed round shows the countdown chip to everyone', async () => {
+    const ws = await joinAndEnter('dev')
+    act(() => ws.receive({ event: 'state', state: armedRound() }))
+    expect(screen.getByText(/⏱ 2:0/)).toBeTruthy()
+  })
+
+  it('no timer — no chip', async () => {
+    const ws = await joinAndEnter('dev')
+    act(() =>
+      ws.receive({
+        event: 'state',
+        state: state({
+          tickets: [ticket('SCRUM-1')],
+          rounds: { 'SCRUM-1': round({ phase: 'voting' }) },
+          active_ticket: 'SCRUM-1',
+        }),
+      })
+    )
+    expect(screen.queryByText(/⏱/)).toBeNull()
+  })
+
+  it('SM picks 2 min → sends timer 120', async () => {
+    const ws = await joinAndEnter('boss')
+    act(() => ws.receive({ event: 'state', state: armedRound() }))
+    fireEvent.change(
+      screen.getByTitle(/Timebox the round/),
+      { target: { value: '120' } }
+    )
+    expect(ws.last()).toEqual({ action: 'timer', value: 120 })
+  })
+
+  it('voters never see the timer picker', async () => {
+    const ws = await joinAndEnter('dev')
+    act(() => ws.receive({ event: 'state', state: armedRound() }))
+    expect(screen.queryByTitle(/Timebox the round/)).toBeNull()
+  })
+})
+
+describe('analysis thinking cue', () => {
+  const revealed = (analyzing: boolean) =>
+    state({
+      tickets: [ticket('SCRUM-1')],
+      rounds: {
+        'SCRUM-1': round({
+          phase: 'revealed',
+          votes: { dev: 5 },
+          analyzing,
+        }),
+      },
+      active_ticket: 'SCRUM-1',
+    })
+
+  it('shows "weighing the votes" while the analysis turn runs', async () => {
+    const ws = await joinAndEnter('dev')
+    act(() => ws.receive({ event: 'state', state: revealed(true) }))
+    expect(
+      screen.getByText(/Pilot is weighing the votes/)
+    ).toBeTruthy()
+  })
+
+  it('drops the cue when the analysis lands', async () => {
+    const ws = await joinAndEnter('dev')
+    act(() => ws.receive({ event: 'state', state: revealed(true) }))
+    act(() =>
+      ws.receive({
+        event: 'state',
+        state: state({
+          tickets: [ticket('SCRUM-1')],
+          rounds: {
+            'SCRUM-1': round({
+              phase: 'proposed',
+              votes: { dev: 5 },
+              proposed_points: 5,
+            }),
+          },
+          active_ticket: 'SCRUM-1',
+        }),
+      })
+    )
+    expect(
+      screen.queryByText(/Pilot is weighing the votes/)
+    ).toBeNull()
+    expect(screen.getByText(/Agent proposes/)).toBeTruthy()
+  })
+
+  it('no cue on a closed round even if the flag lingered', async () => {
+    const ws = await joinAndEnter('dev')
+    act(() =>
+      ws.receive({
+        event: 'state',
+        state: state({
+          tickets: [ticket('SCRUM-1')],
+          rounds: {
+            'SCRUM-1': round({
+              phase: 'revealed',
+              votes: { dev: 5 },
+              analyzing: true,
+              closed: true,
+            }),
+          },
+          active_ticket: 'SCRUM-1',
+        }),
+      })
+    )
+    expect(
+      screen.queryByText(/Pilot is weighing the votes/)
+    ).toBeNull()
   })
 })

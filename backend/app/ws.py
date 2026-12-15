@@ -359,6 +359,9 @@ class Meeting:
         self._bg_tasks: set[asyncio.Task] = set()
         self._chat_pending: list[tuple[str, str]] = []
         self._chat_gen = 0  # debounce generation — superseded flushes exit
+        # round key -> deadline of the running timer sleeper — re-arms
+        # and restores compare deadlines, never spawn duplicates
+        self._armed_timers: dict[str, float] = {}
         # join requests waiting on the SM: ws -> (name, uid, sm_flag)
         self._pending: dict[WebSocket, tuple[str, Optional[str], bool]] = {}
         # uids that were admitted before — a refresh/reconnect under a
@@ -390,6 +393,10 @@ class Meeting:
         # keyed for `add_ticket` lookup; never broadcast, so a bored
         # SM's queries can't leak into the shared session state
         self._results: dict[str, Ticket] = {}
+        # search generation — a superseded query's results must never
+        # clobber a newer one's (searches run off-lock now, so a slow
+        # LLM translate could otherwise land over a newer fetch)
+        self._search_seq = 0
         # per-socket abuse limits — a flood of messages (or of the ones
         # that spin LLM/Jira calls) gets throttled before it costs us
         self._msg_rl = RateLimiter(
@@ -472,24 +479,31 @@ class Meeting:
     async def _extract_changes(self, rnd: Round) -> None:
         """One-shot field-edit extraction over the round's collected
         chat — runs at review moments (propose/approve), only when new
-        chat arrived since the last pass."""
+        chat arrived since the last pass. Serialized under _agent_lock
+        so concurrent review moments can't double-extract — model work
+        is single-file anyway on one box."""
         if len(rnd._chat_log) == rnd._chat_extracted:
             return
-        try:
-            changes = await asyncio.to_thread(
-                extract_ticket_changes, rnd._chat_log, rnd.ticket
-            )
-        except Exception:
-            log.exception("field-edit extraction failed for %s",
-                          rnd.ticket.key)
-            return
-        if changes is None:
-            # no usable answer — leave the cursor so Review can retry
-            return
-        rnd._chat_extracted = len(rnd._chat_log)
-        if changes:
-            self._queue_changes(changes)
-            await self.push_state()
+        async with self._agent_lock:
+            if len(rnd._chat_log) == rnd._chat_extracted:
+                # another extraction queued ahead of us already ate
+                # the new chat — nothing left to do
+                return
+            try:
+                changes = await asyncio.to_thread(
+                    extract_ticket_changes, rnd._chat_log, rnd.ticket
+                )
+            except Exception:
+                log.exception("field-edit extraction failed for %s",
+                              rnd.ticket.key)
+                return
+            if changes is None:
+                # no usable answer — leave the cursor so Review can retry
+                return
+            rnd._chat_extracted = len(rnd._chat_log)
+            if changes:
+                self._queue_changes(changes)
+                await self.push_state()
 
     def _pending_changes_text(self, ticket_key: str) -> str:
         """Queued edits waiting on SM review — the agent reads this so a
@@ -678,6 +692,10 @@ class Meeting:
 
     async def connect(self, ws: WebSocket) -> None:
         await ws.accept()
+        # restored snapshots carry armed timer deadlines but their
+        # sleeper tasks died with the last process — re-arm here, the
+        # first place a live loop is guaranteed to exist
+        self._resume_timers()
         if self._ended:
             # late arrival — the session is done; 4405 so the client
             # shows "ended" rather than the generic dead-session text
@@ -744,6 +762,7 @@ class Meeting:
                     # reveal is mechanical — don't wait for the model to
                     # call it; inject the real values so it can't confabulate
                     rnd.state.phase = SessionPhase.REVEALED
+                    rnd.state.analyzing = True
                     event += (
                         f" All votes are in: {_vote_summary(rnd)}. "
                         "Analyze the spread — start_discussion if it "
@@ -765,15 +784,26 @@ class Meeting:
         try:
             result = await self._locked_turn(rnd, event)
             if complete:
-                if rnd.state.phase != SessionPhase.REVEALED:
-                    # a revote slipped in mid-turn — the wipe stands
+                if (
+                    rnd.state.phase != SessionPhase.REVEALED
+                    or rnd.state.closed
+                ):
+                    # a revote/close slipped in mid-turn — the
+                    # wipe/close stands
                     return
+                rnd.state.analyzing = False  # rides the agent broadcast
                 rnd._apply_result(result)
             # not-complete turns are narration only — _apply_result has
             # nothing legitimate to apply from a leave event anyway
             await rnd.push_agent(result["discussion"])
         except Exception:
             log.exception("leave-narration turn failed")
+        finally:
+            # only the completing turn owns the flag — a plain leave
+            # mustn't clear a concurrent analysis's cue
+            if complete and rnd.state.analyzing:
+                rnd.state.analyzing = False
+                await self.push_state()
 
     # ---------- client actions ----------
 
@@ -818,6 +848,7 @@ class Meeting:
                 "reject_change": self._reject_change,
                 "estimate": self._estimate,
                 "revote": self._revote,
+                "timer": self._timer,
                 "review": self._review,
                 "submit_changes": self._submit_changes,
             }.get(msg.action)
@@ -1025,30 +1056,42 @@ class Meeting:
         # msg.text = the SM's edited value from the review modal —
         # the reviewed text is what gets written, not the agent's draft
         value = (msg.text or "").strip() or ch.value
-        ok = await asyncio.to_thread(
-            self._store.update_field, ch.ticket_key, ch.field, value
-        )
-        if ok:
-            # keep in-memory tickets in sync — otherwise the agent reads
-            # the stale field and proposes the same change again, and the
-            # peek view shows outdated data
-            for t in (
-                [t for t in self.state.tickets if t.key == ch.ticket_key]
-                + [
-                    r.ticket
-                    for r in self._rounds.values()
-                    if r.ticket.key == ch.ticket_key
-                ]
-            ):
-                _apply_field_to_ticket(t, ch.field, value)
-            await self._line(
-                f"{name} applied the {ch.field} update on {ch.ticket_key}."
+        # the Jira write is a network call — off the lock; the card is
+        # already gone and settled, only the write + line are pending
+        self._spawn(self._approve_change_later(name, ch, value))
+
+    async def _approve_change_later(
+        self, name: str, ch: TicketChange, value: str
+    ) -> None:
+        try:
+            ok = await asyncio.to_thread(
+                self._store.update_field, ch.ticket_key, ch.field, value
             )
-        else:
-            await self._line(
-                f"Could not write {ch.field} to {ch.ticket_key} in Jira."
-            )
-        await self.push_state()
+            if ok:
+                # keep in-memory tickets in sync — otherwise the agent
+                # reads the stale field and proposes the same change
+                # again, and the peek view shows outdated data
+                for t in (
+                    [t for t in self.state.tickets if t.key == ch.ticket_key]
+                    + [
+                        r.ticket
+                        for r in self._rounds.values()
+                        if r.ticket.key == ch.ticket_key
+                    ]
+                ):
+                    _apply_field_to_ticket(t, ch.field, value)
+                await self._line(
+                    f"{name} applied the {ch.field} update on "
+                    f"{ch.ticket_key}."
+                )
+            else:
+                await self._line(
+                    f"Could not write {ch.field} to {ch.ticket_key} "
+                    "in Jira."
+                )
+            await self.push_state()
+        except Exception:
+            log.exception("approve_change task failed")
 
     async def _reject_change(self, ws: WebSocket, msg: ClientMessage) -> None:
         """SM rejects a proposed ticket edit — drops it, no Jira write."""
@@ -1079,63 +1122,91 @@ class Meeting:
                 f"{MAX_QUERY_LEN} characters."
             )
             return
-        if not text:
-            if msg.ask:
-                return
-            jql: str | None = None  # empty -> the configured default JQL
-        elif msg.ask:
-            from app.jira.nl_query import to_jql
-
-            try:
-                statuses = await asyncio.to_thread(self._store.list_statuses)
-            except Exception:
-                statuses = []
-            def _check(j: str) -> str | None:
-                try:
-                    self._store.list_tickets(j)
-                    return None
-                except Exception as e:
-                    return str(e)
-
-            try:
-                # LLM translate + Jira fetch are blocking — thread them so
-                # the event loop (all sessions, pings, broadcasts) stays
-                # alive while Ollama queues behind an in-flight turn.
-                # validate= gives the model one self-correction on bad JQL
-                jql = await asyncio.to_thread(
-                    to_jql, text, statuses=statuses, validate=_check
-                )
-            except RuntimeError as e:
-                await self._send_error(ws, str(e))
-                return
-        else:
-            jql = _to_jql(text)
-        try:
-            tickets = await asyncio.to_thread(self._store.list_tickets, jql)
-        except Exception as e:
-            await self._send_error(
-                ws, f"Ticket query failed ({jql}): {e}"
-            )
+        if not text and msg.ask:
             return
-        # results are a PRIVATE staging list for the SM — they never
-        # join state.tickets; `add_ticket` promotes one into the bucket,
-        # which is the only ticket list the session sees. The map
-        # accumulates so a result from an earlier search still adds
-        # after a newer query replaced the visible list.
-        self._results.update((t.key, t) for t in tickets)
-        # dicts keep insertion order — drop the oldest staged keys so a
-        # runaway backlog query can't pin thousands of Tickets in memory
-        for k in list(self._results)[:-_MAX_RESULTS]:
-            del self._results[k]
-        self.state.last_query = jql or "project backlog (default)"
-        await ws.send_text(
-            ServerMessage(
-                event="search_results",
-                tickets=tickets,
-                message=self.state.last_query,
-            ).model_dump_json()
-        )
-        await self.push_state()  # last_query changed
+        # the JQL translate is an LLM call and the fetch is Jira HTTP —
+        # neither may hold the meeting lock; results arrive as a task
+        self._search_seq += 1
+        self._spawn(self._search_later(ws, text, msg.ask, self._search_seq))
+
+    async def _search_later(
+        self, ws: WebSocket, text: str, ask: bool, seq: int
+    ) -> None:
+        """JQL resolution + Jira fetch off the lock. The LLM translate
+        serializes under _agent_lock like every other model call; a
+        superseded query drops silently — last typed wins."""
+        try:
+            if not text:
+                jql: str | None = None  # empty -> configured default JQL
+            elif ask:
+                from app.jira.nl_query import to_jql
+
+                try:
+                    statuses = await asyncio.to_thread(
+                        self._store.list_statuses
+                    )
+                except Exception:
+                    statuses = []
+
+                def _check(j: str) -> str | None:
+                    try:
+                        self._store.list_tickets(j)
+                        return None
+                    except Exception as e:
+                        return str(e)
+
+                try:
+                    # LLM translate is blocking — thread it, serialized
+                    # with every other model call so Ollama stays
+                    # single-file. validate= gives the model one
+                    # self-correction on bad JQL
+                    async with self._agent_lock:
+                        jql = await asyncio.to_thread(
+                            to_jql, text, statuses=statuses,
+                            validate=_check,
+                        )
+                except RuntimeError as e:
+                    await self._send_error(ws, str(e))
+                    return
+            else:
+                jql = _to_jql(text)
+            try:
+                tickets = await asyncio.to_thread(
+                    self._store.list_tickets, jql
+                )
+            except Exception as e:
+                await self._send_error(
+                    ws, f"Ticket query failed ({jql}): {e}"
+                )
+                return
+            if seq != self._search_seq:
+                # a newer search already landed or is coming — stale
+                # results must not clobber its staging list
+                return
+            # results are a PRIVATE staging list for the SM — they never
+            # join state.tickets; `add_ticket` promotes one into the
+            # bucket, which is the only ticket list the session sees. The
+            # map accumulates so a result from an earlier search still
+            # adds after a newer query replaced the visible list.
+            self._results.update((t.key, t) for t in tickets)
+            # dicts keep insertion order — drop the oldest staged keys so
+            # a runaway backlog query can't pin thousands in memory
+            for k in list(self._results)[:-_MAX_RESULTS]:
+                del self._results[k]
+            self.state.last_query = jql or "project backlog (default)"
+            try:
+                await ws.send_text(
+                    ServerMessage(
+                        event="search_results",
+                        tickets=tickets,
+                        message=self.state.last_query,
+                    ).model_dump_json()
+                )
+            except Exception:
+                pass  # searcher's socket died — last_query still pushes
+            await self.push_state()  # last_query changed
+        except Exception:
+            log.exception("search task failed")
 
     async def _add_ticket(
         self, ws: WebSocket, msg: ClientMessage
@@ -1197,18 +1268,33 @@ class Meeting:
         it = it.strip().title() if isinstance(it, str) else "Task"
         if it not in ("Story", "Bug", "Task"):
             it = "Task"
-        t = await asyncio.to_thread(
-            self._store.create_issue, summary, description, it
-        )
-        if t is None:
-            await self._send_error(
-                ws, "Could not create the ticket in Jira."
+        # the Jira create is a network write — off the lock; the ticket
+        # lands in the bucket when it lands
+        self._spawn(self._create_later(ws, name, summary, description, it))
+
+    async def _create_later(
+        self,
+        ws: WebSocket,
+        name: str,
+        summary: str,
+        description: str,
+        issue_type: str,
+    ) -> None:
+        try:
+            t = await asyncio.to_thread(
+                self._store.create_issue, summary, description, issue_type
             )
-            return
-        if not any(x.key == t.key for x in self.state.tickets):
-            self.state.tickets.append(t)
-        # _line already carries the updated state in its broadcast
-        await self._line(f"{name} created {t.key}: {t.summary}.")
+            if t is None:
+                await self._send_error(
+                    ws, "Could not create the ticket in Jira."
+                )
+                return
+            if not any(x.key == t.key for x in self.state.tickets):
+                self.state.tickets.append(t)
+            # _line already carries the updated state in its broadcast
+            await self._line(f"{name} created {t.key}: {t.summary}.")
+        except Exception:
+            log.exception("create ticket task failed")
 
     async def _remove_ticket(self, ws: WebSocket, msg: ClientMessage) -> None:
         name = await self._require_sm(ws, "prune the bucket")
@@ -1222,6 +1308,7 @@ class Meeting:
             # the record stays in the summary, so dropping it is one
             # action but never silent
             rnd.state.closed = True
+            rnd.state.analyzing = False
             closed_open = True
             if key == self.state.active_ticket:
                 self.state.active_ticket = None
@@ -1533,6 +1620,7 @@ class Meeting:
         # close FIRST — the facilitator's wrap-up is pure narration and
         # must not hold the state change hostage behind model latency
         rnd.state.closed = True
+        rnd.state.analyzing = False  # a thinking cue on a dead round lies
         self.state.active_ticket = None
         await self.push_state()
         self._say_later(
@@ -1584,6 +1672,7 @@ class Meeting:
         # for the model to decide), then let it analyze REAL values —
         # without them it narrates a fabricated spread and fake voters
         rnd.state.phase = SessionPhase.REVEALED
+        rnd.state.analyzing = True  # thinking cue rides the reveal push
         await self.push_state()
         self._spawn(self._analyze_votes(rnd))
 
@@ -1598,14 +1687,26 @@ class Meeting:
                 "spread — call start_discussion if it needs talking "
                 "through, or propose an estimate.",
             )
-            if rnd.state.phase != SessionPhase.REVEALED:
-                # a revote/adjust slipped in — stale tool calls mustn't
-                # resurrect a wiped proposal or move the phase back
+            if (
+                rnd.state.phase != SessionPhase.REVEALED
+                or rnd.state.closed
+            ):
+                # a revote/adjust/close slipped in — stale tool calls
+                # mustn't resurrect a wiped proposal or move the
+                # phase back (close leaves phase untouched, so it
+                # can't be caught by the phase check alone)
                 return
+            rnd.state.analyzing = False  # rides the agent broadcast
             rnd._apply_result(result)
             await rnd.push_agent(result["discussion"])
         except Exception:
             log.exception("vote analysis turn failed")
+        finally:
+            # any exit that left the flag up (guard, error, empty
+            # narration) still owes the room a clear
+            if rnd.state.analyzing:
+                rnd.state.analyzing = False
+                await self.push_state()
 
     async def _approve(self, ws: WebSocket, msg: ClientMessage) -> None:
         name = self._connections.get(ws, "")
@@ -1617,9 +1718,6 @@ class Meeting:
                 ws, "Only the Scrum Master can approve."
             )
             return
-        # catch field-edit requests that arrived after the proposal —
-        # no-op when the chat log hasn't grown since the last pass
-        await self._extract_changes(rnd)
         pts = rnd.state.proposed_points
         await rnd.push_agent(f"Committing {rnd.ticket.key} at {pts} SP…")
         self._spawn(
@@ -1632,13 +1730,20 @@ class Meeting:
         )
 
     async def _commit_later(self, rnd: "Round", prompt: str) -> None:
-        """Approval/adjust commit — the commit_estimate tool call lands
-        when it lands; a revote that slipped in first cancels it."""
+        """Approval/adjust commit — catch field edits that arrived after
+        the proposal first, then the commit_estimate tool call lands
+        when it lands; a revote/close that slipped in cancels it."""
         try:
+            await self._extract_changes(rnd)
             result = await self._locked_turn(rnd, prompt)
-            if rnd.state.phase != SessionPhase.PROPOSED:
-                # a revote wiped the proposal mid-turn — nothing to
-                # commit; the wipe stands
+            if (
+                rnd.state.phase != SessionPhase.PROPOSED
+                or rnd.state.closed
+            ):
+                # a revote wiped the proposal mid-turn, or the SM
+                # closed the round — nothing to commit; a dropped
+                # write is recoverable via reopen, a wrong Jira
+                # write isn't
                 return
             committed = rnd._apply_result(result)
             if committed:
@@ -1671,7 +1776,6 @@ class Meeting:
                 ws, "Adjusted estimate must be a Fibonacci value."
             )
             return
-        await self._extract_changes(rnd)
         await rnd.push_agent(
             f"Committing {rnd.ticket.key} at {msg.value} SP…"
         )
@@ -1697,16 +1801,15 @@ class Meeting:
                 ws, "Only the Scrum Master can request a proposal."
             )
             return
-        # pull field edits out of the whole discussion first — the
-        # review moment is where they surface, not per chat message
-        await self._extract_changes(rnd)
         await rnd.push_agent("Weighing the votes and the discussion…")
         self._spawn(self._propose_later(rnd))
 
     async def _propose_later(self, rnd: "Round") -> None:
-        """The proposal itself — extraction already ran; the model's
-        pick lands when it lands."""
+        """Extraction first (field edits surface at the review moment),
+        then the model's pick — both off the meeting lock so a slow
+        model can't stall the room."""
         try:
+            await self._extract_changes(rnd)
             result = await self._locked_turn(
                 rnd,
                 "The Scrum Master requests your proposal now. Weigh "
@@ -1715,9 +1818,9 @@ class Meeting:
             if rnd.state.phase not in (
                 SessionPhase.DISCUSSION,
                 SessionPhase.REVEALED,
-            ):
-                # a revote slipped in mid-turn — don't resurrect a
-                # proposal onto a wiped deck
+            ) or rnd.state.closed:
+                # a revote/close slipped in mid-turn — don't resurrect
+                # a proposal onto a wiped or closed deck
                 return
             rnd._apply_result(result)
             await rnd.push_agent(result["discussion"])
@@ -1765,6 +1868,7 @@ class Meeting:
         rnd.state.votes = {}
         rnd.state.proposed_points = None
         rnd.state.proposed_comment = None
+        rnd.state.analyzing = False  # any in-flight analysis is stale now
         rnd.state.phase = SessionPhase.VOTING
         await self.push_state()
         self._say_later(
@@ -1773,6 +1877,94 @@ class Meeting:
             "proposal are wiped. Ask the team to pick a card again; "
             "the spread didn't converge the first time.",
         )
+
+    async def _timer(self, ws: WebSocket, msg: ClientMessage) -> None:
+        """Arm (value=seconds) or clear (value=0) the round's timebox.
+        The deadline rides the normal broadcast — clients count down
+        locally; one sleeper task fires the nudge at expiry. Cheap:
+        no LLM here, no per-second pushes."""
+        name = self._connections.get(ws, "")
+        rnd = self._round()
+        if (
+            rnd is None
+            or rnd.state.closed
+            or rnd.state.committed
+            or self._ended
+        ):
+            return
+        if not self._is_sm(name):
+            await self._send_error(
+                ws, "Only the Scrum Master sets the timer."
+            )
+            return
+        # clamp: 0 clears, anything above an hour is a client bug —
+        # a meeting timebox doesn't outlive the room
+        secs = min(max(msg.value or 0, 0), 3600)
+        rnd.state.timer_ends_at = (
+            time.time() + secs if secs > 0 else None
+        )
+        await self.push_state()
+        if rnd.state.timer_ends_at is not None:
+            deadline = rnd.state.timer_ends_at
+            self._armed_timers[rnd.ticket.key] = deadline
+            self._spawn(self._timer_later(rnd, deadline))
+
+    async def _timer_later(self, rnd: "Round", deadline: float) -> None:
+        """Sleep until the timebox ends, then fire ONE facilitator
+        nudge — off the meeting lock. A re-arm, clear, close, commit,
+        or park while asleep cancels it; stale timers never speak."""
+        try:
+            await asyncio.sleep(max(0, deadline - time.time()))
+            if rnd.state.timer_ends_at != deadline:
+                return  # re-armed or cleared while we slept
+            if self._armed_timers.get(rnd.ticket.key) == deadline:
+                # pop only our own entry — a re-arm already replaced it
+                self._armed_timers.pop(rnd.ticket.key, None)
+            rnd.state.timer_ends_at = None
+            await self.push_state()  # timer chip drops from every screen
+            if (
+                rnd.state.closed
+                or rnd.state.committed
+                or self._ended
+                or self._round() is not rnd
+            ):
+                return  # the round moved on — no nudge needed
+            result = await self._locked_turn(
+                rnd,
+                f"The timebox expired during {rnd.state.phase.value}. "
+                "Nudge the team toward the next step in one line.",
+            )
+            if (
+                rnd.state.closed
+                or rnd.state.committed
+                or self._ended
+                or self._round() is not rnd
+                or rnd.state.timer_ends_at is not None
+            ):
+                # a re-arm/close/commit landed mid-turn — swallowing
+                # the nudge beats a stale "time's up" mid-new-timebox
+                return
+            await rnd.push_agent(result["discussion"])
+        except Exception:
+            log.exception("round timer failed")
+
+    def _resume_timers(self) -> None:
+        """Re-arm timer sleepers after a restore — snapshots carry the
+        deadline but the task died with the last process. Expired
+        deadlines just clear: a 'time's up' hours late is noise."""
+        if self._ended:
+            return
+        now = time.time()
+        for key, rnd in self._rounds.items():
+            ends = rnd.state.timer_ends_at
+            if ends is None:
+                continue
+            if ends <= now:
+                rnd.state.timer_ends_at = None
+                continue
+            if self._armed_timers.get(key) != ends:
+                self._armed_timers[key] = ends
+                self._spawn(self._timer_later(rnd, ends))
 
     async def _review(self, ws: WebSocket, msg: ClientMessage) -> None:
         """SM asks for the field-edit extraction over the collected
@@ -1789,17 +1981,25 @@ class Meeting:
                 ws, "Only the Scrum Master reviews changes."
             )
             return
-        before = len(self.state.proposed_changes)
-        await self._extract_changes(rnd)
-        await ws.send_text(
-            ServerMessage(
-                event="reviewed",
-                message=str(
-                    len(self.state.proposed_changes) - before
-                ),
-                state=self.state,
-            ).model_dump_json()
-        )
+        # extraction is a model pass — off the lock; the modal spins
+        # on `reviewed` anyway, so async delivery is the same UX
+        self._spawn(self._review_later(ws, rnd))
+
+    async def _review_later(self, ws: WebSocket, rnd: "Round") -> None:
+        try:
+            before = len(self.state.proposed_changes)
+            await self._extract_changes(rnd)
+            await ws.send_text(
+                ServerMessage(
+                    event="reviewed",
+                    message=str(
+                        len(self.state.proposed_changes) - before
+                    ),
+                    state=self.state,
+                ).model_dump_json()
+            )
+        except Exception:
+            log.exception("review task failed")
 
     async def _submit_changes(self, ws: WebSocket, msg: ClientMessage) -> None:
         """SM submits the reviewed field edits in one shot — the agent
@@ -1831,85 +2031,115 @@ class Meeting:
             kept[cid] = ch
         if not kept and not dropped_keys:
             return
-        applied, failed = [], []
-        if kept:
-            # polish all kept values for a ticket in ONE pass — the SM's
-            # wording gets cleaned without paying a call per field
-            by_ticket: dict[str, dict[str, str]] = {}
-            for ch in kept.values():
-                by_ticket.setdefault(ch.ticket_key, {})[
-                    ch.field
-                ] = ch.value
-            polished: dict[str, dict[str, str]] = {}
-            for key, values in by_ticket.items():
-                try:
-                    polished[key] = await asyncio.to_thread(
-                        polish_field_updates, key, values
-                    )
-                except Exception:
-                    polished[key] = values  # never block on a cleanup
-            for ch in kept.values():
-                final = polished.get(ch.ticket_key, {}).get(
-                    ch.field, ch.value
-                )
-                self._settled_changes.add((ch.ticket_key, ch.field))
-                ok = await asyncio.to_thread(
-                    self._store.update_field,
-                    ch.ticket_key,
-                    ch.field,
-                    final,
-                )
-                (applied if ok else failed).append(ch.field)
-                if ok:
-                    for t in (
-                        [
-                            t
-                            for t in self.state.tickets
-                            if t.key == ch.ticket_key
-                        ]
-                        + [
-                            r.ticket
-                            for r in self._rounds.values()
-                            if r.ticket.key == ch.ticket_key
-                        ]
-                    ):
-                        _apply_field_to_ticket(t, ch.field, final)
-        # queue holds only ids never popped — untouched proposals stay
+        # pop the decided cards + mark settled NOW, atomically under the
+        # lock — a second submit or a fresh extraction queuing behind the
+        # writes must never re-grab them (settled covers failed writes
+        # too — same as before; the SM's decision stands)
+        for ch in kept.values():
+            self._settled_changes.add((ch.ticket_key, ch.field))
         self.state.proposed_changes = [
             c for c in self.state.proposed_changes if c.id in queue
         ]
-        keys = sorted(
-            {ch.ticket_key for ch in kept.values()} | set(dropped_keys)
+        # the polish pass + Jira writes are slow IO — they run off the
+        # lock; `changes_applied` reaches the modal when they land
+        self._spawn(
+            self._submit_later(ws, name, kept, dropped_keys)
         )
-        key = ", ".join(keys)
-        parts = []
-        if applied:
-            parts.append(f"updated {', '.join(applied)}")
-        if dropped_keys:
-            parts.append(f"{len(dropped_keys)} rejected")
-        if failed:
-            parts.append(f"couldn't write {', '.join(failed)}")
-        await self._line(
-            f"{name} submitted field edits — {'; '.join(parts)} on {key}."
-        )
-        if applied and not failed:
-            result = f"Updated {len(applied)} field(s) on {key}."
-        elif applied:
-            result = (
-                f"{len(applied)} updated, {len(failed)} failed on {key}."
+
+    async def _submit_later(
+        self,
+        ws: WebSocket,
+        name: str,
+        kept: dict[str, "TicketChange"],
+        dropped_keys: list[str],
+    ) -> None:
+        """Polish + Jira writes + result events — everything the SM's
+        Submit waits on, minus the lock it used to hold the room on."""
+        try:
+            applied, failed = [], []
+            if kept:
+                # polish all kept values for a ticket in ONE pass — the
+                # SM's wording gets cleaned without paying a call per field
+                by_ticket: dict[str, dict[str, str]] = {}
+                for ch in kept.values():
+                    by_ticket.setdefault(ch.ticket_key, {})[
+                        ch.field
+                    ] = ch.value
+                polished: dict[str, dict[str, str]] = {}
+                for key, values in by_ticket.items():
+                    try:
+                        polished[key] = await asyncio.to_thread(
+                            polish_field_updates, key, values
+                        )
+                    except Exception:
+                        polished[key] = values  # never block on a cleanup
+                for ch in kept.values():
+                    final = polished.get(ch.ticket_key, {}).get(
+                        ch.field, ch.value
+                    )
+                    ok = await asyncio.to_thread(
+                        self._store.update_field,
+                        ch.ticket_key,
+                        ch.field,
+                        final,
+                    )
+                    (applied if ok else failed).append(ch.field)
+                    if ok:
+                        for t in (
+                            [
+                                t
+                                for t in self.state.tickets
+                                if t.key == ch.ticket_key
+                            ]
+                            + [
+                                r.ticket
+                                for r in self._rounds.values()
+                                if r.ticket.key == ch.ticket_key
+                            ]
+                        ):
+                            _apply_field_to_ticket(t, ch.field, final)
+            keys = sorted(
+                {ch.ticket_key for ch in kept.values()} | set(dropped_keys)
             )
-        elif failed:
-            result = f"Could not write {', '.join(failed)} on {key}."
-        else:
-            result = f"Rejected {len(dropped_keys)} change(s) on {key}."
-        await ws.send_text(
-            ServerMessage(
-                event="changes_applied",
-                message=result,
-                state=self.state,
-            ).model_dump_json()
-        )
-        await self.push_state()
+            key = ", ".join(keys)
+            parts = []
+            if applied:
+                parts.append(f"updated {', '.join(applied)}")
+            if dropped_keys:
+                parts.append(f"{len(dropped_keys)} rejected")
+            if failed:
+                parts.append(f"couldn't write {', '.join(failed)}")
+            await self._line(
+                f"{name} submitted field edits — "
+                f"{'; '.join(parts)} on {key}."
+            )
+            if applied and not failed:
+                result = f"Updated {len(applied)} field(s) on {key}."
+            elif applied:
+                result = (
+                    f"{len(applied)} updated, {len(failed)} failed "
+                    f"on {key}."
+                )
+            elif failed:
+                result = f"Could not write {', '.join(failed)} on {key}."
+            else:
+                result = (
+                    f"Rejected {len(dropped_keys)} change(s) on {key}."
+                )
+            try:
+                await ws.send_text(
+                    ServerMessage(
+                        event="changes_applied",
+                        message=result,
+                        state=self.state,
+                    ).model_dump_json()
+                )
+            except Exception:
+                pass  # the submitter's socket died mid-write — the
+                # writes already landed; nothing to report to
+            await self.push_state()
+        except Exception:
+            log.exception("submit_changes task failed")
 
     async def _chat(self, ws: WebSocket, msg: ClientMessage) -> None:
         name = self._connections.get(ws, "")
@@ -2106,6 +2336,9 @@ class RoomManager:
                 room._last_active = snap.get("last_active", now)
                 round_tickets = snap.get("round_tickets") or {}
                 for key, rstate in room.state.rounds.items():
+                    # a snapshot mid-analysis would boot showing a
+                    # thinking cue forever — no task resumes the turn
+                    rstate.analyzing = False
                     tdata = round_tickets.get(key)
                     ticket = (
                         Ticket.model_validate(tdata)

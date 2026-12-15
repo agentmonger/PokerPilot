@@ -124,6 +124,8 @@ describe('end session', () => {
           idle_review_sec: 30,
           committed: true,
           closed: false,
+          timer_ends_at: null,
+          analyzing: false,
         },
       },
     })

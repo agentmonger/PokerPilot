@@ -209,6 +209,9 @@ async def stage(meeting: Meeting, ws: FakeWS, *keys: str) -> None:
     """Search + add_ticket: the two-step flow that lands tickets in the
     bucket — a search alone only fills the SM's private staging list."""
     await meeting.handle(ws, msg("search", text="project = SCRUM"))
+    # the JQL translate + Jira fetch run in a background task — the
+    # staging map isn't populated until it lands
+    await drain(meeting)
     ws.clear()  # drop search_results/state pushes the test won't read
     for k in keys:
         await meeting.handle(ws, msg("add_ticket", key=k))

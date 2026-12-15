@@ -1,7 +1,7 @@
 """Ticket pool: search staging, add-to-bucket, pick/pause/resume,
 close, remove, clear."""
 from app.models import SessionPhase
-from conftest import admit_all, join_as, msg, run, stage
+from conftest import admit_all, drain, join_as, msg, run, stage
 
 
 async def _sm(meeting):
@@ -16,6 +16,7 @@ def test_search_stages_results_for_sm_only(meeting):
         boss.clear()
         dev.clear()
         await meeting.handle(boss, msg("search", text="project = SCRUM"))
+        await drain(meeting)  # fetch runs in a task now
         # hits land in a private event on the SM's socket — never in
         # state.tickets, and nothing extra reaches the other sockets
         res = boss.msgs("search_results")
@@ -39,6 +40,7 @@ def test_add_ticket_promotes_result_to_bucket(meeting):
     async def t():
         boss = await _sm(meeting)
         await meeting.handle(boss, msg("search", text="project = SCRUM"))
+        await drain(meeting)  # fetch runs in a task now
         await meeting.handle(boss, msg("add_ticket", key="SCRUM-2"))
         assert [t.key for t in meeting.state.tickets] == ["SCRUM-2"]
 
@@ -49,12 +51,14 @@ def test_add_ticket_dedupes_and_caches_results(meeting):
     async def t():
         boss = await _sm(meeting)
         await meeting.handle(boss, msg("search", text="project = SCRUM"))
+        await drain(meeting)  # fetch runs in a task now
         await meeting.handle(boss, msg("add_ticket", key="SCRUM-1"))
         await meeting.handle(boss, msg("add_ticket", key="SCRUM-1"))
         assert len(meeting.state.tickets) == 1
         # a newer search replaces the visible list — a result from the
         # earlier one is still addable (the staged map accumulates)
         await meeting.handle(boss, msg("search", text="status = Done"))
+        await drain(meeting)
         await meeting.handle(boss, msg("add_ticket", key="SCRUM-3"))
         assert {t.key for t in meeting.state.tickets} == {
             "SCRUM-1",
@@ -68,6 +72,7 @@ def test_add_ticket_unknown_key_rejected(meeting):
     async def t():
         boss = await _sm(meeting)
         await meeting.handle(boss, msg("search", text="project = SCRUM"))
+        await drain(meeting)  # fetch runs in a task now
         boss.clear()
         await meeting.handle(boss, msg("add_ticket", key="NOPE-9"))
         assert boss.errors()

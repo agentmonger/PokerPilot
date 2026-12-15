@@ -57,6 +57,11 @@ export interface RoundState {
   idle_review_sec: number
   committed: boolean
   closed: boolean
+  // unix seconds — SM's timebox deadline; clients count down locally
+  timer_ends_at: number | null
+  // a spread-analysis turn is in flight between reveal and proposal —
+  // the UI shows a thinking cue instead of dead silence
+  analyzing: boolean
 }
 
 // the meeting: participants + ticket pool + rounds

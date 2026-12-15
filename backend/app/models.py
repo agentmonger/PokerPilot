@@ -101,7 +101,13 @@ class RoundState(BaseModel):
     last_chat_at: Optional[float] = None     # idle cue for "ready to review"
     idle_review_sec: float = 45.0            # env-tunable threshold for it
     committed: bool = False
-    closed: bool = False           # SM ended the round (committed or not)
+    closed: bool = False
+    # unix seconds — the SM's timebox. One deadline rides the broadcast;
+    # clients count down locally, a sleeper task fires the nudge
+    timer_ends_at: Optional[float] = None           # SM ended the round (committed or not)
+    # a spread-analysis turn is in flight — the UI shows a thinking cue
+    # between reveal and proposal instead of dead silence
+    analyzing: bool = False
 
 
 class SessionState(BaseModel):
@@ -133,7 +139,7 @@ class ClientMessage(BaseModel):
     # join | search | add_ticket | create_ticket | pick | close |
     # remove | clear | vote | approve | adjust | propose | chat |
     # delegate | accept_delegate | decline_delegate | claim_sm | kick |
-    # approve_join | deny_join | revote | end_session
+    # approve_join | deny_join | revote | timer | end_session
     action: str
     name: Optional[str] = None
     uid: Optional[str] = None             # join: per-tab identity token

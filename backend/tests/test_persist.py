@@ -192,3 +192,22 @@ def test_payload_omits_uids_from_participants(meeting):
     run(t())
     dump = meeting._snapshot_payload()["state"]
     assert all("uid" not in p for p in dump["participants"])
+
+
+def test_analyzing_flag_does_not_survive_restart(
+    meeting, tmp_path, monkeypatch
+):
+    """A snapshot taken mid-analysis would boot showing a thinking cue
+    forever — no task resumes the turn, so load clears the lie."""
+    _tmp(monkeypatch, tmp_path)
+
+    async def t():
+        boss = await join_as(meeting, "boss", uid="u1", sm=True)
+        await stage(meeting, boss, "SCRUM-1")
+        rnd = await setup_round(meeting, boss)
+        rnd.state.analyzing = True
+        persist.save("sess1", meeting._snapshot_payload())
+
+    run(t())
+    room = _reload().get("sess1")
+    assert room.state.rounds["SCRUM-1"].analyzing is False
