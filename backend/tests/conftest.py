@@ -21,6 +21,8 @@ os.environ.setdefault("RATE_WS_EXPENSIVE_RPM", "0")
 os.environ.setdefault("RATE_SESSIONS_RPM", "0")
 os.environ.setdefault("RATE_TICKETS_RPM", "0")
 os.environ.setdefault("RATE_TRANSCRIBE_RPM", "0")
+# room snapshots off for the suite — test_persist opts back in per-test
+os.environ.setdefault("PERSIST_DIR", "")
 
 import app.ws as ws_mod  # noqa: E402
 from app.models import (  # noqa: E402

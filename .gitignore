@@ -39,6 +39,7 @@ coverage/
 
 # Runtime artifacts
 *.log
+backend/data/
 
 # OS / editor
 Thumbs.db

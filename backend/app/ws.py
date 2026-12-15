@@ -22,6 +22,7 @@ from fastapi import WebSocket
 
 from langchain_core.messages import HumanMessage
 
+from app import persist
 from app.agent import agent_step
 from app.agent.graph import (
     AgentState,
@@ -357,6 +358,10 @@ class Meeting:
         # every name ever admitted — the wrap-up credits people who
         # left early too, not just whoever is still connected
         self._attendance: set[str] = set()
+        # debounced snapshot writer — push_state fires per broadcast,
+        # so disk writes coalesce behind a short delay instead of
+        # hitting the filesystem for every chat line
+        self._save_task: Optional[asyncio.Task] = None
         # SM's private staging — every ticket search ever returned,
         # keyed for `add_ticket` lookup; never broadcast, so a bored
         # SM's queries can't leak into the shared session state
@@ -488,11 +493,75 @@ class Meeting:
                 dead.append(ws)
         for ws in dead:
             self._connections.pop(ws, None)
+        # every state-carrying event (state | agent | session_ended)
+        # funnels through here — this is the snapshot trigger, so joins
+        # and log lines that never call push_state still persist
+        self._persist_soon()
 
     async def push_state(self) -> None:
         await self._broadcast(
             ServerMessage(event="state", state=self.state)
         )
+
+    # ---------- persistence (PP-38) ----------
+
+    def _persist_soon(self) -> None:
+        """Schedule a snapshot — one pending write at a time; bursts of
+        broadcasts fold into the next save."""
+        if self._ended:
+            return
+        t = self._save_task
+        if t is None or t.done():
+            self._save_task = asyncio.create_task(self._persist_later())
+
+    async def _persist_later(self) -> None:
+        await asyncio.sleep(1.5)
+        # end_session drops the file — don't resurrect it; and a room
+        # with no live sockets keeps its LAST-LIVE snapshot instead:
+        # teardown disconnects strip rosters/votes, so a write fired
+        # during shutdown would overwrite good state with the ruins
+        if self._ended or not self._connections:
+            return
+        payload = self._snapshot_payload()  # on the loop thread — no
+        # await inside model_dump, so no coroutine can mutate state
+        # mid-serialization and tear the snapshot
+        try:
+            await asyncio.to_thread(
+                persist.save, self.state.session_id, payload
+            )
+        except Exception:
+            # best-effort: a disk hiccup must never break the meeting
+            log.exception(
+                "persist failed for session %s", self.state.session_id
+            )
+
+    def _snapshot_payload(self) -> dict:
+        """Everything needed to resume this room after a restart —
+        deliberately NOT sockets, agent memory or search staging: a
+        rehydrated Meeting re-grounds its facilitator from state."""
+        return {
+            "saved_at": time.time(),
+            "last_active": self._last_active,
+            "state": self.state.model_dump(mode="json"),
+            "known_uids": sorted(self._known_uids),
+            "attendance": sorted(self._attendance),
+            "settled": [list(x) for x in self._settled_changes],
+            # Participant.uid is excluded from state dumps (it must
+            # never broadcast) but it IS the reconnect token — without
+            # it a restored roster can't reattach returnees and _admit
+            # renames them boss2/dev2 while ghost rows linger
+            "participant_uids": {
+                p.name: p.uid
+                for p in self.state.participants
+                if p.uid
+            },
+            # rounds outlive their bucket rows — a removed ticket's
+            # round still needs its Ticket object on rehydrate
+            "round_tickets": {
+                k: r.ticket.model_dump(mode="json")
+                for k, r in self._rounds.items()
+            },
+        }
 
     async def _send_error(self, ws: WebSocket, text: str) -> None:
         await ws.send_text(
@@ -1248,6 +1317,8 @@ class Meeting:
         # close() still fires disconnect() per socket — clear first so
         # nobody "leaves" a finished session and pings the facilitator
         self._connections.clear()
+        # a finished session must not resurrect on the next boot
+        persist.drop(self.state.session_id)
 
     def _session_facts(self, sm_name: str, sm_note: str | None) -> dict:
         """What the session actually did — grounds both the LLM
@@ -1824,6 +1895,71 @@ class RoomManager:
     def get(self, session_id: str) -> Optional[Meeting]:
         return self._rooms.get(session_id)
 
+    def load(self) -> None:
+        """Rehydrate snapshots back into live rooms on boot. Sockets
+        and agent memory come back empty — participants rejoin (their
+        uids still skip the approval queue), the facilitator re-reads
+        state; everything else resumes exactly where it stopped."""
+        ttl = _env_float("ROOM_TTL_HOURS", 24) * 3600
+        now = time.time()
+        for sid, snap in persist.read_all():
+            try:
+                # past-TTL rooms would evict on first create anyway —
+                # skip loading them and drop the stale file now
+                if now - snap.get("last_active", 0) > ttl:
+                    persist.drop(sid)
+                    continue
+                room = Meeting(sid, self._store)
+                room.state = SessionState.model_validate(snap["state"])
+                # pending joiners' sockets died with the last process —
+                # they'll re-knock, no stale queue
+                room.state.pending = []
+                uids = snap.get("participant_uids") or {}
+                for p in room.state.participants:
+                    p.uid = uids.get(p.name)
+                room._known_uids = set(snap.get("known_uids") or [])
+                room._attendance = set(snap.get("attendance") or [])
+                room._settled_changes = {
+                    tuple(x) for x in snap.get("settled") or []
+                }
+                room._last_active = snap.get("last_active", now)
+                round_tickets = snap.get("round_tickets") or {}
+                for key, rstate in room.state.rounds.items():
+                    tdata = round_tickets.get(key)
+                    ticket = (
+                        Ticket.model_validate(tdata)
+                        if tdata
+                        else next(
+                            (
+                                t
+                                for t in room.state.tickets
+                                if t.key == key
+                            ),
+                            None,
+                        )
+                    )
+                    if ticket is None:
+                        log.warning(
+                            "persist: %s round %s has no ticket — dropped",
+                            sid,
+                            key,
+                        )
+                        room.state.rounds.pop(key, None)
+                        continue
+                    rnd = Round(ticket, self._store, room)
+                    # state.rounds[key] is already this RoundState —
+                    # assigning keeps the live alias (_rounds mutates
+                    # state.rounds, broadcasts read state.rounds)
+                    rnd.state = rstate
+                    room._rounds[key] = rnd
+                self._rooms[sid] = room
+            except Exception:
+                log.exception(
+                    "persist: failed to restore session %s", sid
+                )
+        if self._rooms:
+            log.info("persist: restored %d session(s)", len(self._rooms))
+
     def _evict_idle(self) -> None:
         """Drop rooms with nobody connected past ROOM_TTL_HOURS —
         sessions live in memory, so a hosted instance would otherwise
@@ -1833,3 +1969,4 @@ class RoomManager:
         for sid, room in list(self._rooms.items()):
             if not room._connections and now - room._last_active > ttl:
                 self._rooms.pop(sid, None)
+                persist.drop(sid)

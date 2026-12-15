@@ -43,6 +43,9 @@ else:
     store = JiraRestClient()
     log.info("Jira store: %s", os.environ["JIRA_DOMAIN"])
 rooms = RoomManager(store)
+# resurrect sessions left by the last process — a restart or --reload
+# no longer kills live meetings (snapshots persist under PERSIST_DIR)
+rooms.load()
 
 app = FastAPI(title="PokerPilot", version="0.1.0")
 app.include_router(voice_router)
