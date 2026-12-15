@@ -138,7 +138,7 @@ def run():
     try:
         # ---- title ----
         sm.goto(BASE)
-        beat(sm, "Meet Pilot — an AI Scrum Master that runs locally on Llama", 3.5)
+        beat(sm, "Meet Pilot — an AI facilitator that runs locally on Llama", 3.5)
 
         # ---- create + join ----
         beat(sm, "Create a session — you're its Scrum Master", 1.5)

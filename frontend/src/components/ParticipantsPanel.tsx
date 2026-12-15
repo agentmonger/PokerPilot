@@ -31,7 +31,7 @@ export default function ParticipantsPanel({
         {/* the facilitator sits IN the roster — it's a session
             participant, not a feature hidden behind the chat log */}
         <span
-          title={`${AGENT.name} — your AI Scrum Master`}
+          title={`${AGENT.name} — your AI facilitator`}
           className="rounded-full border border-indigo-700/70 bg-indigo-950/70 px-3 py-1 text-sm font-medium text-indigo-200"
         >
           {AGENT.emoji} {AGENT.name}

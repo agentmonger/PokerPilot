@@ -668,7 +668,7 @@ export default function Room({
             ? `${round.ticket_key} — ${round.phase}${
                 round.closed ? ' (closed)' : ''
               }`
-            : `${AGENT.emoji} ${AGENT.name} — AI Scrum Master`
+            : `${AGENT.emoji} ${AGENT.name} — AI facilitator`
         }
         agentLog={round?.agent_log ?? state?.agent_log ?? []}
         whispers={whispers}

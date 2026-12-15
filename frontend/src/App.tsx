@@ -52,7 +52,7 @@ export default function App() {
         <h1 className="text-3xl font-bold tracking-tight">PokerPilot</h1>
         <p className="mt-2 text-slate-400">
           Meet <span className="font-semibold text-indigo-300">Pilot</span> — the
-          AI Scrum Master. It finds the tickets, runs each round,
+          AI facilitator. It finds the tickets, runs each round,
           discusses the votes, and writes the wrap-up — your team just
           plays the cards. No signup; share a link and go.
         </p>

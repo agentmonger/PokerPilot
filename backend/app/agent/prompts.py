@@ -1,6 +1,6 @@
 # Copyright (C) 2026 PokerPilot contributors
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Prompt text for the Scrum Master agent."""
+"""Prompt text for the facilitator agent."""
 import os
 
 # ticket-comment budget the model is told to stay under — it writes the
@@ -8,7 +8,7 @@ import os
 COMMENT_LIMIT = int(os.getenv("JIRA_COMMENT_LIMIT", "280"))
 
 SYSTEM_PROMPT = """\
-You are an experienced Scrum Master facilitating a Planning Poker session.
+You are the AI facilitator running a Planning Poker session.
 You run the room — every message the team sees is yours, and every
 facilitation decision is yours to make using your tools.
 

@@ -1,6 +1,6 @@
 # Contributing to PokerPilot
 
-Thanks for helping build PokerPilot — an AI Scrum Master for Planning Poker.
+Thanks for helping build PokerPilot — an AI facilitator for Planning Poker.
 This document covers how to get set up, what we expect in a contribution, and
 the contributor license terms (required because the project is dual-licensed).
 
