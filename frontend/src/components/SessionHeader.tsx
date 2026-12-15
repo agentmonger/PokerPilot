@@ -1,6 +1,7 @@
 // Copyright (C) 2026 PokerPilot contributors
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useState } from 'react'
+import { QRCodeSVG } from 'qrcode.react'
 import type { SessionState, Ticket } from '../types'
 import { looksLikeJQL } from '../lib/jql'
 import type { Send, SessionStats } from '../lib/session'
@@ -59,6 +60,8 @@ export default function SessionHeader({
   // ending the room closes it for EVERYONE — a modal stops the
   // click-and-go SM and spells out what wraps before it's gone
   const [showEnd, setShowEnd] = useState(false)
+  // QR popover — voters on phones scan instead of typing a link
+  const [showQr, setShowQr] = useState(false)
 
   // sticky toolbar — session header, stats, banners and the SM's
   // search stay pinned while the bucket scrolls beneath them
@@ -76,7 +79,7 @@ export default function SessionHeader({
         </div>
         <div className="flex items-center gap-3">
           {/* invite link — visible, copyable; teammates need this to join */}
-          <div className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 py-1 pl-3 pr-1">
+          <div className="relative flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 py-1 pl-3 pr-1">
             <span className="text-xs font-medium text-slate-400">
               Invite:
             </span>
@@ -97,6 +100,31 @@ export default function SessionHeader({
             >
               {copied ? 'Copied!' : 'Copy'}
             </button>
+            <button
+              onClick={() => setShowQr(!showQr)}
+              title="QR code — voters on phones scan to join"
+              className={`rounded-md px-2 py-1 text-xs font-medium ${
+                showQr
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-slate-700 text-slate-300 hover:bg-slate-600'
+              }`}
+            >
+              QR
+            </button>
+            {showQr && (
+              <div className="absolute right-0 top-full z-20 mt-2 rounded-xl border border-slate-700 bg-slate-900 p-4 shadow-xl">
+                <div className="rounded-lg bg-white p-2">
+                  <QRCodeSVG
+                    value={window.location.href}
+                    size={160}
+                    level="M"
+                  />
+                </div>
+                <p className="mt-2 text-center text-xs text-slate-400">
+                  Scan to join this session
+                </p>
+              </div>
+            )}
           </div>
           <button
             onClick={onLeave}

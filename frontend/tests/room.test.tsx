@@ -846,3 +846,20 @@ describe('review modal', () => {
     expect(screen.queryByText(/Analyzing the discussion/)).toBeNull()
   })
 })
+
+describe('invite QR code', () => {
+  it('QR toggles a scannable invite popover', async () => {
+    const ws = await joinAndEnter('boss')
+    act(() => ws.receive({ event: 'state', state: state() }))
+    const btn = screen.getByRole('button', { name: 'QR' })
+    // hidden until toggled — the header stays clean for people
+    // who only ever copy the link
+    expect(screen.queryByText('Scan to join this session')).toBeNull()
+    fireEvent.click(btn)
+    expect(screen.getByText('Scan to join this session')).toBeTruthy()
+    // QRCodeSVG paints an <svg> encoding the current URL
+    expect(document.querySelector('svg')).toBeTruthy()
+    fireEvent.click(btn)
+    expect(screen.queryByText('Scan to join this session')).toBeNull()
+  })
+})
