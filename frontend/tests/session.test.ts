@@ -7,6 +7,7 @@ import {
   commentDraftKey,
   parseSessionId,
   sessionStats,
+  wrapUpMarkdown,
 } from '../src/lib/session'
 import type { RoundState, SessionState, Ticket } from '../src/types'
 
@@ -334,5 +335,163 @@ describe('currentSeason', () => {
     expect(season(7)).toBe('summer') // Aug — boundary
     expect(season(8)).toBe('autumn') // Sep — boundary
     expect(season(10)).toBe('autumn') // Nov
+  })
+})
+
+describe('wrapUpMarkdown', () => {
+  it('renders estimates as a table with SP totals', () => {
+    const md = wrapUpMarkdown(
+      'abc',
+      state({
+        participants: [
+          { name: 'boss', is_scrum_master: true },
+          { name: 'dev', is_scrum_master: false },
+        ],
+        tickets: [ticket('SCRUM-1'), ticket('SCRUM-2')],
+        rounds: {
+          'SCRUM-1': round({
+            ticket_key: 'SCRUM-1',
+            closed: true,
+            committed: true,
+            proposed_points: 5,
+          }),
+          'SCRUM-2': round({
+            ticket_key: 'SCRUM-2',
+            closed: true,
+            committed: true,
+            proposed_points: 8,
+          }),
+        },
+      }),
+      ['boss', 'dev'],
+      null
+    )
+    expect(md).toContain('# Planning poker recap — abc')
+    expect(md).toContain('| SCRUM-1 | SCRUM-1 summary | **5** |')
+    expect(md).toContain('**13 story points committed** across 2 tickets')
+    expect(md).toContain('Scrum Master: boss')
+    expect(md).toContain('boss, dev')
+  })
+
+  it('pre-set tickets and notes get their own sections', () => {
+    const md = wrapUpMarkdown(
+      'abc',
+      state({
+        tickets: [ticket('SCRUM-7', 3)],
+        rounds: {
+          'SCRUM-1': round({
+            ticket_key: 'SCRUM-1',
+            closed: true,
+            discussion_notes: ['split the ticket, it mixes two concerns'],
+          }),
+        },
+      }),
+      ['boss'],
+      'proud of this team'
+    )
+    expect(md).toContain('### Already estimated — skipped the deck')
+    expect(md).toContain('- SCRUM-7 — SCRUM-7 summary — 3 SP')
+    expect(md).toContain('## Discussion notes')
+    expect(md).toContain('- **SCRUM-1** — split the ticket')
+    expect(md).toContain('> proud of this team')
+  })
+
+  it('a Jira url makes the key a markdown link; no url → plain key', () => {
+    const md = wrapUpMarkdown(
+      'abc',
+      state({
+        tickets: [
+          { ...ticket('SCRUM-1'), url: 'https://jira/browse/SCRUM-1' },
+          ticket('SCRUM-2'),
+        ],
+        rounds: {
+          'SCRUM-1': round({
+            ticket_key: 'SCRUM-1',
+            closed: true,
+            committed: true,
+            proposed_points: 5,
+          }),
+          'SCRUM-2': round({
+            ticket_key: 'SCRUM-2',
+            closed: true,
+            committed: true,
+            proposed_points: 3,
+          }),
+        },
+      }),
+      [],
+      null
+    )
+    expect(md).toContain('[SCRUM-1](https://jira/browse/SCRUM-1)')
+    expect(md).toContain('| SCRUM-2 |')
+  })
+
+  it('escapes pipes in summaries so the table never breaks', () => {
+    const md = wrapUpMarkdown(
+      'abc',
+      state({
+        tickets: [{ ...ticket('K-1'), summary: 'a | b' }],
+        rounds: {
+          'K-1': round({
+            ticket_key: 'K-1',
+            closed: true,
+            committed: true,
+            proposed_points: 2,
+          }),
+        },
+      }),
+      [],
+      null
+    )
+    expect(md).toContain('| K-1 | a \\| b | **2** |')
+  })
+
+  it('a round on a removed ticket still rows on its key alone', () => {
+    const md = wrapUpMarkdown(
+      'abc',
+      state({
+        rounds: {
+          GONE: round({
+            ticket_key: 'GONE',
+            closed: true,
+            committed: true,
+            proposed_points: 5,
+          }),
+        },
+      }),
+      [],
+      null
+    )
+    expect(md).toContain('| GONE | — | **5** |')
+  })
+
+  it('vote spreads surface as Highlights superlatives', () => {
+    const md = wrapUpMarkdown(
+      'abc',
+      state({
+        rounds: {
+          'K-1': round({
+            ticket_key: 'K-1',
+            closed: true,
+            committed: true,
+            proposed_points: 5,
+            votes: { dev: 8, sam: 3 },
+          }),
+        },
+      }),
+      [],
+      null
+    )
+    expect(md).toContain('## Highlights')
+    expect(md).toContain('Most optimistic: **dev**')
+    expect(md).toContain('The skeptic: **sam**')
+  })
+
+  it('empty session → header, team line, no estimate sections', () => {
+    const md = wrapUpMarkdown('abc', state(), ['boss'], null)
+    expect(md).toContain('# Planning poker recap — abc')
+    expect(md).toContain('## Team (1)')
+    expect(md).not.toContain('## Estimates')
+    expect(md).not.toContain('## Discussion notes')
   })
 })

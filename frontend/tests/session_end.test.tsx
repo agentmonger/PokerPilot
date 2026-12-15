@@ -168,3 +168,53 @@ describe('end session', () => {
     expect(screen.queryByText(/thanks to/i)).toBeNull()
   })
 })
+
+describe('copy recap', () => {
+  it('the wrap-up copies the markdown recap to the clipboard', async () => {
+    const writes: string[] = []
+    vi.stubGlobal('navigator', {
+      ...navigator,
+      clipboard: { writeText: vi.fn(async (t: string) => { writes.push(t) }) },
+    })
+    const ws = await joinAndEnter('boss')
+    const s = state({
+      tickets: [
+        {
+          key: 'SCRUM-1', summary: 'Login page', description: '',
+          type: 'Story', status: 'To Do', assignee: null,
+          reporter: null, story_points: null, labels: [],
+          sprint: null, comments: [], links: [], extra: {},
+        },
+      ],
+      rounds: {
+        'SCRUM-1': {
+          ticket_key: 'SCRUM-1', phase: 'committed', votes: {},
+          discussion_notes: [], proposed_points: 5,
+          proposed_comment: null, agent_log: [], last_chat_at: null,
+          idle_review_sec: 45, committed: true, closed: true,
+        },
+      },
+    })
+    act(() => ws.receive({ event: 'state', state: s }))
+    act(() =>
+      ws.receive({
+        event: 'session_ended',
+        message: null,
+        names: ['boss', 'dev'],
+        state: s,
+      })
+    )
+    const btn = screen.getByRole('button', {
+      name: 'Copy recap as markdown',
+    })
+    await act(async () => {
+      fireEvent.click(btn)
+    })
+    expect(writes).toHaveLength(1)
+    expect(writes[0]).toContain('# Planning poker recap — abc')
+    expect(writes[0]).toContain('| SCRUM-1 | Login page | **5** |')
+    expect(
+      await screen.findByRole('button', { name: 'Copied!' })
+    ).toBeTruthy()
+  })
+})

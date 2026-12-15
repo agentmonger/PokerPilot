@@ -1,5 +1,6 @@
 // Copyright (C) 2026 PokerPilot contributors
 // SPDX-License-Identifier: AGPL-3.0-only
+import { useState } from 'react'
 import {
   currentSeason,
   floatSpots,
@@ -49,6 +50,7 @@ export default function SessionComplete({
   message,
   names,
   stats,
+  recap,
   superlatives,
   onLeave,
   season = currentSeason(),
@@ -57,11 +59,30 @@ export default function SessionComplete({
   message: string | null
   names: string[]
   stats: SessionStats | null
+  // the same recap as markdown — copied for sprint notes / Slack
+  recap: string | null
   superlatives: { title: string; name: string }[]
   onLeave: () => void
   season?: Season
 }) {
   const fx = SEASON_FX[season]
+  const [copied, setCopied] = useState(false)
+
+  const copyRecap = async () => {
+    if (!recap) return
+    try {
+      await navigator.clipboard.writeText(recap)
+    } catch {
+      const el = document.createElement('textarea')
+      el.value = recap
+      document.body.appendChild(el)
+      el.select()
+      document.execCommand('copy')
+      el.remove()
+    }
+    setCopied(true)
+    setTimeout(() => setCopied(false), 2000)
+  }
   return (
     <div className="fixed inset-0 z-30 overflow-hidden bg-slate-950">
       <style>{CONFETTI_CSS}</style>
@@ -168,12 +189,23 @@ export default function SessionComplete({
             </div>
           )}
 
-          <button
-            onClick={onLeave}
-            className="mt-6 w-full rounded-lg bg-indigo-600 py-3 font-semibold hover:bg-indigo-500"
-          >
-            Back to home
-          </button>
+          <div className="mt-6 space-y-3">
+            {recap && (
+              <button
+                onClick={copyRecap}
+                className="w-full rounded-lg border border-indigo-700/60 bg-indigo-950/40 py-2.5 text-sm font-semibold text-indigo-300 hover:bg-indigo-900/40"
+              >
+                {copied ? 'Copied!' : 'Copy recap as markdown'}
+              </button>
+            )}
+
+            <button
+              onClick={onLeave}
+              className="w-full rounded-lg bg-indigo-600 py-3 font-semibold hover:bg-indigo-500"
+            >
+              Back to home
+            </button>
+          </div>
         </div>
       </div>
     </div>

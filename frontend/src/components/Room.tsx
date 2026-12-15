@@ -10,6 +10,7 @@ import {
   farewellHeadline,
   sessionStats,
   sessionSuperlatives,
+  wrapUpMarkdown,
 } from '../lib/session'
 import SessionHeader from './SessionHeader'
 import TicketList from './TicketList'
@@ -426,6 +427,16 @@ export default function Room({
         names={ended.names}
         message={ended.message}
         stats={stats}
+        recap={
+          state
+            ? wrapUpMarkdown(
+                sessionId,
+                state,
+                ended.names,
+                ended.message
+              )
+            : null
+        }
         superlatives={state ? sessionSuperlatives(state) : []}
         onLeave={() => {
           sessionStorage.removeItem(`pokerpilot.join.${sessionId}`)

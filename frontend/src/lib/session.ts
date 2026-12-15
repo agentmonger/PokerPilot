@@ -87,6 +87,90 @@ const FAREWELLS: string[] = [
   'Story points: settled!',
 ]
 
+// markdown recap for the wrap-up — sprint notes / Slack paste. Tables
+// carry the estimates; notes + superlatives carry the highlights. A
+// round on a ticket that left the bucket still rows on its key alone.
+export function wrapUpMarkdown(
+  sessionId: string,
+  state: SessionState,
+  names: string[],
+  message: string | null
+): string {
+  const stats = sessionStats(state)
+  const byKey = new Map(state.tickets.map((t) => [t.key, t]))
+  const sm =
+    state.participants.find((p) => p.is_scrum_master)?.name ?? '—'
+  const cell = (s: string) => s.replace(/\|/g, '\\|')
+  const link = (t: Ticket | undefined, key: string) =>
+    t?.url ? `[${key}](${t.url})` : key
+
+  const lines: string[] = [
+    `# Planning poker recap — ${sessionId}`,
+    '',
+    `*${new Date().toISOString().slice(0, 10)} · Scrum Master: ${sm}*`,
+    '',
+  ]
+
+  if (stats.committed.length > 0) {
+    lines.push(
+      '## Estimates',
+      '',
+      '| Ticket | Summary | SP |',
+      '| --- | --- | --- |'
+    )
+    for (const r of stats.committed) {
+      const t = byKey.get(r.ticket_key)
+      lines.push(
+        `| ${link(t, r.ticket_key)} | ${cell(t?.summary ?? '—')} | ` +
+          `**${r.proposed_points ?? '?'}** |`
+      )
+    }
+    lines.push(
+      '',
+      `**${stats.totalSP} story points committed** across ` +
+        `${stats.committed.length} ticket` +
+        `${stats.committed.length === 1 ? '' : 's'}.`,
+      ''
+    )
+  }
+
+  if (stats.preSet.length > 0) {
+    lines.push('### Already estimated — skipped the deck', '')
+    for (const t of stats.preSet) {
+      lines.push(`- ${link(t, t.key)} — ${cell(t.summary)} — ${t.story_points} SP`)
+    }
+    lines.push('')
+  }
+
+  const noted = stats.covered.filter(
+    (r) => r.discussion_notes.length > 0
+  )
+  if (noted.length > 0) {
+    lines.push('## Discussion notes', '')
+    for (const r of noted) {
+      for (const n of r.discussion_notes) {
+        lines.push(`- **${r.ticket_key}** — ${n}`)
+      }
+    }
+    lines.push('')
+  }
+
+  const sups = sessionSuperlatives(state)
+  if (sups.length > 0) {
+    lines.push('## Highlights', '')
+    for (const s of sups) {
+      lines.push(`- ${s.title}: **${s.name}**`)
+    }
+    lines.push('')
+  }
+
+  lines.push(`## Team (${names.length})`, '', names.join(', '), '')
+  if (message) {
+    lines.push(`> ${message}`, '')
+  }
+  return lines.join('\n').trimEnd() + '\n'
+}
+
 // cheap string hash — enough for a deterministic pick, not security
 function _hash(s: string): number {
   let h = 0
