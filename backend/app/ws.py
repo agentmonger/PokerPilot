@@ -333,6 +333,13 @@ class Meeting:
         self._connections: dict[WebSocket, str] = {}  # ws -> participant name
         self._rounds: dict[str, Round] = {}           # ticket_key -> Round
         self._lock = asyncio.Lock()
+        # agent turns serialize with EACH OTHER (shared facilitator
+        # memory) but never under _lock — a slow model must not stall
+        # votes/joins queued on the meeting lock
+        self._agent_lock = asyncio.Lock()
+        # fire-and-forget work (facilitator lines, commit turns) — tracked
+        # so teardown/tests can drain instead of stranding half-run turns
+        self._bg_tasks: set[asyncio.Task] = set()
         self._chat_pending: list[tuple[str, str]] = []
         self._chat_gen = 0  # debounce generation — superseded flushes exit
         # join requests waiting on the SM: ws -> (name, uid, sm_flag)
@@ -384,6 +391,35 @@ class Meeting:
             participants=self.state.participants,
             phase="meeting",
         )
+
+    async def _locked_turn(
+        self, target: "Meeting | Round", text: str
+    ) -> dict:
+        """One facilitator turn, serialized against every other turn —
+        but never against the meeting lock, so model latency can't
+        stall votes/joins queued on _lock."""
+        async with self._agent_lock:
+            return await target._agent_turn(text)
+
+    def _spawn(self, coro) -> None:
+        """Track a background task — teardown/tests drain via _bg_tasks."""
+        t = asyncio.create_task(coro)
+        self._bg_tasks.add(t)
+        t.add_done_callback(self._bg_tasks.discard)
+
+    def _say_later(self, rnd: "Round", text: str) -> None:
+        """Fire-and-forget a facilitator line — the caller already
+        broadcast the state change, so the model's framing is pure
+        narration and lands whenever it lands."""
+
+        async def go() -> None:
+            try:
+                result = await self._locked_turn(rnd, text)
+                await rnd.push_agent(result["discussion"])
+            except Exception:
+                log.exception("background facilitator turn failed")
+
+        self._spawn(go())
 
     def _queue_changes(self, changes: list) -> None:
         """Move extracted ticket edits into the session queue —
@@ -691,19 +727,36 @@ class Meeting:
                     # reveal is mechanical — don't wait for the model to
                     # call it; inject the real values so it can't confabulate
                     rnd.state.phase = SessionPhase.REVEALED
-                    await self.push_state()
                     event += (
                         f" All votes are in: {_vote_summary(rnd)}. "
                         "Analyze the spread — start_discussion if it "
                         "needs talking through, or propose an estimate."
                     )
-            result = await rnd._agent_turn(event)
-            if result.get("reveal_votes"):
-                rnd.state.phase = SessionPhase.REVEALED
-            rnd._apply_result(result)
-            await rnd.push_agent(result["discussion"])
+            # the roster change + any reveal broadcast NOW — the
+            # narration turn is commentary and must not stall the room
+            # behind model latency (a leaver shouldn't freeze everyone)
+            await self.push_state()
+            self._spawn(self._leave_turn(rnd, event, complete))
         else:
             await self._line(event)
+
+    async def _leave_turn(
+        self, rnd: "Round", event: str, complete: bool
+    ) -> None:
+        """The leaver narration / folded reveal analysis — lands when
+        the model finishes; stale tool calls can't resurrect a wipe."""
+        try:
+            result = await self._locked_turn(rnd, event)
+            if complete:
+                if rnd.state.phase != SessionPhase.REVEALED:
+                    # a revote slipped in mid-turn — the wipe stands
+                    return
+                rnd._apply_result(result)
+            # not-complete turns are narration only — _apply_result has
+            # nothing legitimate to apply from a leave event anyway
+            await rnd.push_agent(result["discussion"])
+        except Exception:
+            log.exception("leave-narration turn failed")
 
     # ---------- client actions ----------
 
@@ -865,9 +918,13 @@ class Meeting:
             joined_as += f" ({renamed_from} was already taken)"
         rnd = self._round()
         if rnd is not None:
-            # mid-round join — the round's facilitator greets in context
-            result = await rnd._agent_turn(f"{joined_as}.")
-            await rnd.push_agent(result["discussion"])
+            # broadcast the roster change FIRST — the facilitator's
+            # greeting is an LLM call and must not hold the pending-card
+            # clear + roster update hostage behind model latency
+            await self.push_state()
+            # ...and the greeting runs off-lock: while the model thinks,
+            # the handler must not serialize votes/joins behind it
+            self._say_later(rnd, f"{joined_as}.")
         else:
             await self._line(f"{joined_as}.")
         return True
@@ -1415,16 +1472,16 @@ class Meeting:
             self.state.rounds[key] = target.state
         self.state.active_ticket = key
         await self.push_state()
-        result = await target._agent_turn(
+        self._say_later(
+            target,
             # a round with a log is being resumed — recap, don't re-present
             "The Scrum Master switched back to this ticket — recap "
             "where the round stands in one line."
             if target.state.agent_log
             else f"The Scrum Master opened {key} for discussion. "
             "Present the ticket and invite the team to discuss it — "
-            "voting starts later, when the Scrum Master is ready."
+            "voting starts later, when the Scrum Master is ready.",
         )
-        await target.push_agent(result["discussion"])
 
     async def _close(self, ws: WebSocket, msg: ClientMessage) -> None:
         name = await self._require_sm(ws, "close rounds")
@@ -1433,14 +1490,16 @@ class Meeting:
         rnd = self._round()
         if rnd is None:
             return
-        result = await rnd._agent_turn(
-            "The Scrum Master is closing this round — wrap it up in "
-            "one line."
-        )
-        await rnd.push_agent(result["discussion"])
+        # close FIRST — the facilitator's wrap-up is pure narration and
+        # must not hold the state change hostage behind model latency
         rnd.state.closed = True
         self.state.active_ticket = None
         await self.push_state()
+        self._say_later(
+            rnd,
+            "The Scrum Master is closing this round — wrap it up in "
+            "one line.",
+        )
 
     # ---------- round-level actions ----------
 
@@ -1486,13 +1545,27 @@ class Meeting:
         # without them it narrates a fabricated spread and fake voters
         rnd.state.phase = SessionPhase.REVEALED
         await self.push_state()
-        result = await rnd._agent_turn(
-            f"All votes are in: {_vote_summary(rnd)}. Analyze the "
-            "spread — call start_discussion if it needs talking "
-            "through, or propose an estimate."
-        )
-        rnd._apply_result(result)
-        await rnd.push_agent(result["discussion"])
+        self._spawn(self._analyze_votes(rnd))
+
+    async def _analyze_votes(self, rnd: "Round") -> None:
+        """Full-deck analysis — the reveal already broadcast; the
+        facilitator's read on the spread lands when it lands. Off the
+        meeting lock so a slow model can't stall the room."""
+        try:
+            result = await self._locked_turn(
+                rnd,
+                f"All votes are in: {_vote_summary(rnd)}. Analyze the "
+                "spread — call start_discussion if it needs talking "
+                "through, or propose an estimate.",
+            )
+            if rnd.state.phase != SessionPhase.REVEALED:
+                # a revote/adjust slipped in — stale tool calls mustn't
+                # resurrect a wiped proposal or move the phase back
+                return
+            rnd._apply_result(result)
+            await rnd.push_agent(result["discussion"])
+        except Exception:
+            log.exception("vote analysis turn failed")
 
     async def _approve(self, ws: WebSocket, msg: ClientMessage) -> None:
         name = self._connections.get(ws, "")
@@ -1507,25 +1580,41 @@ class Meeting:
         # catch field-edit requests that arrived after the proposal —
         # no-op when the chat log hasn't grown since the last pass
         await self._extract_changes(rnd)
-        result = await rnd._agent_turn(
-            f"Scrum Master {name} approved your estimate of "
-            f"{rnd.state.proposed_points} story points. Commit it to "
-            f"the ticket with commit_estimate."
-            f"{_commit_comment_note(msg.text)}"
-        )
-        committed = rnd._apply_result(result)
-        if committed:
-            await self._broadcast(
-                ServerMessage(
-                    event="committed",
-                    message=(
-                        f"{rnd.ticket.key} estimated at "
-                        f"{rnd.state.proposed_points} SP"
-                    ),
-                    state=self.state,
-                )
+        pts = rnd.state.proposed_points
+        await rnd.push_agent(f"Committing {rnd.ticket.key} at {pts} SP…")
+        self._spawn(
+            self._commit_later(
+                rnd,
+                f"Scrum Master {name} approved your estimate of {pts} "
+                "story points. Commit it to the ticket with "
+                f"commit_estimate.{_commit_comment_note(msg.text)}",
             )
-        await rnd.push_agent(result["discussion"])
+        )
+
+    async def _commit_later(self, rnd: "Round", prompt: str) -> None:
+        """Approval/adjust commit — the commit_estimate tool call lands
+        when it lands; a revote that slipped in first cancels it."""
+        try:
+            result = await self._locked_turn(rnd, prompt)
+            if rnd.state.phase != SessionPhase.PROPOSED:
+                # a revote wiped the proposal mid-turn — nothing to
+                # commit; the wipe stands
+                return
+            committed = rnd._apply_result(result)
+            if committed:
+                await self._broadcast(
+                    ServerMessage(
+                        event="committed",
+                        message=(
+                            f"{rnd.ticket.key} estimated at "
+                            f"{rnd.state.proposed_points} SP"
+                        ),
+                        state=self.state,
+                    )
+                )
+            await rnd.push_agent(result["discussion"])
+        except Exception:
+            log.exception("commit turn failed")
 
     async def _adjust(self, ws: WebSocket, msg: ClientMessage) -> None:
         name = self._connections.get(ws, "")
@@ -1543,23 +1632,17 @@ class Meeting:
             )
             return
         await self._extract_changes(rnd)
-        result = await rnd._agent_turn(
-            f"Scrum Master {name} adjusted the estimate to {msg.value} "
-            f"story points. Commit it to the ticket with "
-            f"commit_estimate.{_commit_comment_note(msg.text)}"
+        await rnd.push_agent(
+            f"Committing {rnd.ticket.key} at {msg.value} SP…"
         )
-        committed = rnd._apply_result(result)
-        if committed:
-            await self._broadcast(
-                ServerMessage(
-                    event="committed",
-                    message=(
-                        f"{rnd.ticket.key} estimated at {msg.value} SP"
-                    ),
-                    state=self.state,
-                )
+        self._spawn(
+            self._commit_later(
+                rnd,
+                f"Scrum Master {name} adjusted the estimate to "
+                f"{msg.value} story points. Commit it to the ticket "
+                f"with commit_estimate.{_commit_comment_note(msg.text)}",
             )
-        await rnd.push_agent(result["discussion"])
+        )
 
     async def _propose(self, ws: WebSocket, msg: ClientMessage) -> None:
         name = self._connections.get(ws, "")
@@ -1577,12 +1660,29 @@ class Meeting:
         # pull field edits out of the whole discussion first — the
         # review moment is where they surface, not per chat message
         await self._extract_changes(rnd)
-        result = await rnd._agent_turn(
-            "The Scrum Master requests your proposal now. Weigh the "
-            "votes and the discussion, then call propose."
-        )
-        rnd._apply_result(result)
-        await rnd.push_agent(result["discussion"])
+        await rnd.push_agent("Weighing the votes and the discussion…")
+        self._spawn(self._propose_later(rnd))
+
+    async def _propose_later(self, rnd: "Round") -> None:
+        """The proposal itself — extraction already ran; the model's
+        pick lands when it lands."""
+        try:
+            result = await self._locked_turn(
+                rnd,
+                "The Scrum Master requests your proposal now. Weigh "
+                "the votes and the discussion, then call propose.",
+            )
+            if rnd.state.phase not in (
+                SessionPhase.DISCUSSION,
+                SessionPhase.REVEALED,
+            ):
+                # a revote slipped in mid-turn — don't resurrect a
+                # proposal onto a wiped deck
+                return
+            rnd._apply_result(result)
+            await rnd.push_agent(result["discussion"])
+        except Exception:
+            log.exception("proposal turn failed")
 
     async def _estimate(self, ws: WebSocket, msg: ClientMessage) -> None:
         """REFINING → VOTING: discussion is done, open the cards."""
@@ -1597,11 +1697,11 @@ class Meeting:
             return
         rnd.state.phase = SessionPhase.VOTING
         await self.push_state()
-        result = await rnd._agent_turn(
+        self._say_later(
+            rnd,
             "The Scrum Master opened voting — invite everyone to pick a "
-            "card or type a number now."
+            "card or type a number now.",
         )
-        await rnd.push_agent(result["discussion"])
 
     async def _revote(self, ws: WebSocket, msg: ClientMessage) -> None:
         """Votes revealed/queued but the spread didn't converge — wipe
@@ -1627,12 +1727,12 @@ class Meeting:
         rnd.state.proposed_comment = None
         rnd.state.phase = SessionPhase.VOTING
         await self.push_state()
-        result = await rnd._agent_turn(
+        self._say_later(
+            rnd,
             "The Scrum Master called a revote — every vote and your "
             "proposal are wiped. Ask the team to pick a card again; "
-            "the spread didn't converge the first time."
+            "the spread didn't converge the first time.",
         )
-        await rnd.push_agent(result["discussion"])
 
     async def _review(self, ws: WebSocket, msg: ClientMessage) -> None:
         """SM asks for the field-edit extraction over the collected
@@ -1823,7 +1923,7 @@ class Meeting:
             rnd.state.last_chat_at = time.time()
         self._chat_pending.append((name, question))
         self._chat_gen += 1
-        asyncio.create_task(self._flush_chat(self._chat_gen))
+        self._spawn(self._flush_chat(self._chat_gen))
 
     async def _pm(self, name: str, question: str) -> None:
         """Private 1:1 ask — routed to that person's own memory. The
@@ -1888,29 +1988,35 @@ class Meeting:
             questions = "\n".join(
                 f"**{n} asked:** {q}" for n, q in batch
             )
-            try:
-                # round scope if one is open, else meeting scope
-                result = await (
-                    rnd._agent_turn(event)
-                    if rnd is not None
-                    else self._agent_turn(event)
-                )
-            except Exception:
-                log.exception("chat flush agent turn failed")
-                await self._broadcast(
-                    ServerMessage(
-                        event="error",
-                        message="The facilitator hit an error — "
-                        "check the backend log.",
-                    )
-                )
-                return
-            reply = result.get("discussion")
-            text = f"{questions}\n\n{reply}" if reply else questions
+            # the human's line broadcasts NOW — it must not wait behind
+            # the model; the reply lands as its own line when ready
             if rnd is not None:
-                await rnd.push_agent(text)
+                await rnd.push_agent(questions)
             else:
-                await self._line(text)
+                await self._line(questions)
+        # the model turn runs WITHOUT the meeting lock — votes, joins
+        # and other handlers must not queue behind a slow reply; agent
+        # turns still serialize among themselves via _agent_lock
+        try:
+            result = await self._locked_turn(
+                rnd if rnd is not None else self, event
+            )
+        except Exception:
+            log.exception("chat flush agent turn failed")
+            await self._broadcast(
+                ServerMessage(
+                    event="error",
+                    message="The facilitator hit an error — "
+                    "check the backend log.",
+                )
+            )
+            return
+        reply = result.get("discussion")
+        if reply:
+            if rnd is not None:
+                await rnd.push_agent(reply)
+            else:
+                await self._line(reply)
 
 
 class RoomManager:

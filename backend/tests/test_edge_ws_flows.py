@@ -3,13 +3,14 @@ completing a vote, delegate offers dying with disconnects, chat
 debounce batching, private-ask routing, submit_changes' mixed results,
 and RoomManager's idle eviction."""
 import asyncio
+import threading
 import time
 
 import app.ws as ws_mod
 from app.models import SessionPhase, TicketChange, TicketType
 from app.ws import RoomManager
 from conftest import (
-    FakeStore, FakeWS, admit_all, join_as, msg, run,
+    FakeStore, FakeWS, admit_all, drain, join_as, msg, run,
     setup_round, stage,
 )
 
@@ -87,10 +88,14 @@ def test_chat_debounce_batches_into_one_agent_turn(meeting, monkeypatch):
         dev = await join_as(meeting, "dev", uid="u2")
         await admit_all(meeting, boss)
         await setup_round(meeting, boss)
+        # greeting turns are background tasks now — let them land, then
+        # count only the flush turn
+        await drain(meeting)
         turns.clear()
         await meeting.handle(dev, msg("chat", text="first"))
         await meeting.handle(dev, msg("chat", text="second"))
         await asyncio.sleep(0.1)
+        await drain(meeting)
         # two messages, ONE flush — both lines ride the same event
         assert len(turns) == 1
         assert "first" in turns[0] and "second" in turns[0]
@@ -350,6 +355,8 @@ def test_approve_commits_and_broadcasts(meeting, monkeypatch):
         rnd.state.proposed_points = 5
         boss.clear()
         await meeting.handle(boss, msg("approve"))
+        # the commit is a background task now — drain before asserting
+        await drain(meeting)
         assert rnd.state.committed
         assert rnd.state.phase == SessionPhase.COMMITTED
         committed = [m for m in boss.sent if m.get("event") == "committed"]
@@ -682,5 +689,109 @@ def test_end_session_sm_note_feeds_the_llm_not_the_output(
         )
         # fallback path ignores the note entirely — no verbatim echo
         assert "proud" not in meeting._farewell_fallback(seen)
+
+    run(t())
+
+# ---------- background facilitator turns (latency refactor) ----------
+
+def test_chat_line_broadcasts_before_the_reply(meeting):
+    """The human's line must not wait on the model — it lands as its
+    own push, the reply follows as a separate one."""
+    async def t():
+        boss = await join_as(meeting, "boss", uid="u1", sm=True)
+        dev = await join_as(meeting, "dev", uid="u2")
+        await admit_all(meeting, boss)
+        rnd = await setup_round(meeting, boss)
+        await drain(meeting)
+        rnd.state.agent_log.clear()
+        await meeting.handle(dev, msg("chat", text="first"))
+        await asyncio.sleep(0.05)          # debounce elapsed
+        await drain(meeting)               # reply turn done
+        log = rnd.state.agent_log
+        asked = next(i for i, l in enumerate(log) if "dev asked" in l)
+        reply = next(i for i, l in enumerate(log) if l == "ok")
+        assert asked < reply
+
+    run(t())
+
+
+def test_join_greeting_lands_after_roster_broadcast(meeting):
+    """Mid-round join: everyone sees the roster change instantly; the
+    facilitator's welcome is a background line."""
+    async def t():
+        boss = await join_as(meeting, "boss", uid="u1", sm=True)
+        await admit_all(meeting, boss)
+        await setup_round(meeting, boss)
+        await drain(meeting)
+        boss.clear()
+        newdev = await join_as(meeting, "newdev", uid="u9")
+        await admit_all(meeting, boss)
+        await drain(meeting)
+        state_i = next(
+            i for i, m in enumerate(boss.sent)
+            if m.get("event") == "state"
+            and any(
+                p["name"] == "newdev"
+                for p in (m.get("state") or {}).get("participants", [])
+            )
+        )
+        # the stub's greeting text is "ok" — the greeting is simply
+        # the last agent line pushed once the task drains
+        agent_i = [
+            i for i, m in enumerate(boss.sent) if m.get("event") == "agent"
+        ]
+        assert agent_i and state_i < agent_i[-1]
+
+    run(t())
+
+
+def test_revote_mid_commit_turn_cancels_the_stale_commit(meeting, monkeypatch):
+    """Approve + revote racing: the revote must stand — a commit turn
+    that lands after the wipe is dropped, not applied."""
+    async def t():
+        gate = threading.Event()
+        monkeypatch.setattr(
+            ws_mod,
+            "agent_step",
+            lambda s: gate.wait(5)
+            or {"discussion": "committed", "committed_points": 5, "messages": []},
+        )
+        boss = await join_as(meeting, "boss", uid="u1", sm=True)
+        rnd = await setup_round(meeting, boss)
+        rnd.state.phase = SessionPhase.PROPOSED
+        rnd.state.proposed_points = 5
+        await meeting.handle(boss, msg("approve"))   # turn blocks on gate
+        await meeting.handle(boss, msg("revote"))    # slips in mid-turn
+        assert rnd.state.phase == SessionPhase.VOTING
+        gate.set()
+        await drain(meeting)
+        assert not rnd.state.committed
+        assert rnd.state.phase == SessionPhase.VOTING
+        assert rnd.state.proposed_points is None
+
+    run(t())
+
+
+def test_revote_mid_propose_turn_drops_the_stale_proposal(meeting, monkeypatch):
+    """Same race on propose — a proposal computed against the wiped
+    deck must not resurrect."""
+    async def t():
+        gate = threading.Event()
+        monkeypatch.setattr(
+            ws_mod,
+            "agent_step",
+            lambda s: gate.wait(5)
+            or {"discussion": "5", "proposed_points": 5, "messages": []},
+        )
+        boss = await join_as(meeting, "boss", uid="u1", sm=True)
+        rnd = await setup_round(meeting, boss)
+        rnd.state.phase = SessionPhase.REVEALED
+        rnd.state.votes = {"dev": 3, "sam": 8}
+        await meeting.handle(boss, msg("propose"))   # turn blocks
+        await meeting.handle(boss, msg("revote"))    # wipe mid-turn
+        gate.set()
+        await drain(meeting)
+        assert rnd.state.phase == SessionPhase.VOTING
+        assert rnd.state.proposed_points is None
 
     run(t())

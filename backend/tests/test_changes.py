@@ -3,7 +3,7 @@ a one-shot extractor queues field edits at the review moment — the SM
 approves each one, nothing reaches Jira without an Apply click."""
 from app.models import SessionPhase, TicketChange
 from conftest import (
-    admit_all, join_as, msg, participant, run, setup_round,
+    admit_all, drain, join_as, msg, participant, run, setup_round,
     stage,
 )
 
@@ -274,6 +274,9 @@ def test_approve_passes_sm_finalized_comment_to_agent(meeting):
         await meeting.handle(
             boss, msg("approve", text="Votes settled at 5 — SM signed")
         )
+        # the commit turn is a background task — drain before reading
+        # the agent memory
+        await drain(meeting)
         texts = [
             m.content for m in rnd._mem._agent["messages"]
             if hasattr(m, "content")

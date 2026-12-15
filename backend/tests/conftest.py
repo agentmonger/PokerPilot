@@ -225,3 +225,11 @@ async def setup_round(
     rnd = meeting._rounds[key]
     assert rnd.state.phase == SessionPhase.VOTING
     return rnd
+
+
+async def drain(meeting: Meeting) -> None:
+    """Let fire-and-forget facilitator tasks finish — turns run as
+    background work now, so assertions that check their effects must
+    drain first."""
+    while meeting._bg_tasks:
+        await asyncio.gather(*meeting._bg_tasks)
