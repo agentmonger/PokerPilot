@@ -104,7 +104,7 @@ class RoundState(BaseModel):
     closed: bool = False
     # unix seconds — the SM's timebox. One deadline rides the broadcast;
     # clients count down locally, a sleeper task fires the nudge
-    timer_ends_at: Optional[float] = None           # SM ended the round (committed or not)
+    timer_ends_at: Optional[float] = None
     # a spread-analysis turn is in flight — the UI shows a thinking cue
     # between reveal and proposal instead of dead silence
     analyzing: bool = False

@@ -787,6 +787,7 @@ class Meeting:
                 if (
                     rnd.state.phase != SessionPhase.REVEALED
                     or rnd.state.closed
+                    or self._ended
                 ):
                     # a revote/close slipped in mid-turn — the
                     # wipe/close stands
@@ -1309,6 +1310,8 @@ class Meeting:
             # action but never silent
             rnd.state.closed = True
             rnd.state.analyzing = False
+            rnd.state.timer_ends_at = None
+            self._armed_timers.pop(key, None)
             closed_open = True
             if key == self.state.active_ticket:
                 self.state.active_ticket = None
@@ -1621,6 +1624,10 @@ class Meeting:
         # must not hold the state change hostage behind model latency
         rnd.state.closed = True
         rnd.state.analyzing = False  # a thinking cue on a dead round lies
+        # same for a timebox chip on a dead round — the sleeper exits
+        # on its staleness check instead of churning till expiry
+        rnd.state.timer_ends_at = None
+        self._armed_timers.pop(rnd.ticket.key, None)
         self.state.active_ticket = None
         await self.push_state()
         self._say_later(
@@ -1690,6 +1697,7 @@ class Meeting:
             if (
                 rnd.state.phase != SessionPhase.REVEALED
                 or rnd.state.closed
+                or self._ended
             ):
                 # a revote/adjust/close slipped in — stale tool calls
                 # mustn't resurrect a wiped proposal or move the
@@ -1739,6 +1747,7 @@ class Meeting:
             if (
                 rnd.state.phase != SessionPhase.PROPOSED
                 or rnd.state.closed
+                or self._ended
             ):
                 # a revote wiped the proposal mid-turn, or the SM
                 # closed the round — nothing to commit; a dropped
@@ -1747,6 +1756,11 @@ class Meeting:
                 return
             committed = rnd._apply_result(result)
             if committed:
+                # a committed round is done — drop any timebox still
+                # ticking so the chip doesn't count down on a finished
+                # card; the sleeper exits on its staleness check
+                rnd.state.timer_ends_at = None
+                self._armed_timers.pop(rnd.ticket.key, None)
                 await self._broadcast(
                     ServerMessage(
                         event="committed",
@@ -1818,7 +1832,7 @@ class Meeting:
             if rnd.state.phase not in (
                 SessionPhase.DISCUSSION,
                 SessionPhase.REVEALED,
-            ) or rnd.state.closed:
+            ) or rnd.state.closed or self._ended:
                 # a revote/close slipped in mid-turn — don't resurrect
                 # a proposal onto a wiped or closed deck
                 return
@@ -2066,13 +2080,17 @@ class Meeting:
                         ch.field
                     ] = ch.value
                 polished: dict[str, dict[str, str]] = {}
-                for key, values in by_ticket.items():
-                    try:
-                        polished[key] = await asyncio.to_thread(
-                            polish_field_updates, key, values
-                        )
-                    except Exception:
-                        polished[key] = values  # never block on a cleanup
+                # polish is an LLM call — serialize it with every other
+                # model call so a submit can't overlap a facilitator
+                # turn and double the box's load
+                async with self._agent_lock:
+                    for key, values in by_ticket.items():
+                        try:
+                            polished[key] = await asyncio.to_thread(
+                                polish_field_updates, key, values
+                            )
+                        except Exception:
+                            polished[key] = values  # never block on a cleanup
                 for ch in kept.values():
                     final = polished.get(ch.ticket_key, {}).get(
                         ch.field, ch.value

@@ -4,13 +4,16 @@ The debounced _persist_later task is timing-dependent and stays
 untouched here — these exercise _snapshot_payload + RoomManager.load
 directly, which is where the real fidelity lives.
 """
+import asyncio
 import json
 import os
+import time
 
 from app import persist
 from app.ws import RoomManager
 from conftest import (
-    FakeStore, FakeWS, admit_all, join_as, msg, run, setup_round, stage,
+    FakeStore, FakeWS, admit_all, drain, join_as, msg, run, setup_round,
+    stage,
 )
 
 
@@ -211,3 +214,57 @@ def test_analyzing_flag_does_not_survive_restart(
     run(t())
     room = _reload().get("sess1")
     assert room.state.rounds["SCRUM-1"].analyzing is False
+
+
+def test_armed_timer_rearms_after_restart(meeting, tmp_path, monkeypatch):
+    """A snapshot carrying a live deadline re-arms its sleeper on the
+    first connect — a restart must not silently drop the timebox."""
+    _tmp(monkeypatch, tmp_path)
+
+    async def t():
+        boss = await join_as(meeting, "boss", uid="u1", sm=True)
+        rnd = await setup_round(meeting, boss)
+        rnd.state.timer_ends_at = time.time() + 0.1
+        persist.save("sess1", meeting._snapshot_payload())
+
+    run(t())
+    room = _reload().get("sess1")
+    assert room is not None
+
+    async def t2():
+        await room.connect(FakeWS())  # _resume_timers re-arms here
+        assert "SCRUM-1" in room._armed_timers
+        await drain(room)
+        rnd = room._rounds["SCRUM-1"]
+        assert rnd.state.timer_ends_at is None
+        assert "ok" in rnd.state.agent_log  # the nudge still fired
+
+    run(t2())
+
+
+def test_expired_timer_clears_on_reconnect_without_nudging(
+    meeting, tmp_path, monkeypatch
+):
+    """A deadline that passed while the process was down clears
+    silently on connect — a 'time's up' hours late is noise."""
+    _tmp(monkeypatch, tmp_path)
+
+    async def t():
+        boss = await join_as(meeting, "boss", uid="u1", sm=True)
+        rnd = await setup_round(meeting, boss)
+        rnd.state.timer_ends_at = time.time() - 60  # died while down
+        persist.save("sess1", meeting._snapshot_payload())
+
+    run(t())
+    room = _reload().get("sess1")
+    assert room is not None
+
+    async def t2():
+        await room.connect(FakeWS())
+        await drain(room)
+        rnd = room._rounds["SCRUM-1"]
+        assert rnd.state.timer_ends_at is None
+        assert "ok" not in rnd.state.agent_log
+        assert "SCRUM-1" not in room._armed_timers
+
+    run(t2())

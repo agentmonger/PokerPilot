@@ -1354,3 +1354,62 @@ def test_stale_search_results_never_clobber_newer(meeting, monkeypatch):
         assert res[0]["message"] == "status = Done"
 
     run(t())
+
+
+def test_end_session_mid_commit_turn_drops_the_jira_write(
+    meeting, monkeypatch
+):
+    """Approve then immediately end the session — the in-flight commit
+    must not write to Jira on a dead room, and the wrap-up must not
+    count a commit that never landed."""
+    async def t():
+        boss = await join_as(meeting, "boss", uid="u1", sm=True)
+        rnd = await setup_round(meeting, boss)
+        await drain(meeting)
+        gate = threading.Event()
+        monkeypatch.setattr(
+            ws_mod,
+            "agent_step",
+            _gated_step(
+                gate,
+                {
+                    "discussion": "committed",
+                    "committed_points": 5,
+                    "messages": [],
+                },
+            ),
+        )
+        rnd.state.phase = SessionPhase.PROPOSED
+        rnd.state.proposed_points = 5
+        await meeting.handle(boss, msg("approve"))  # turn blocks on gate
+        await meeting.handle(boss, msg("end_session"))
+        gate.set()
+        await drain(meeting)
+        assert rnd.state.committed is False
+        assert "SCRUM-1" not in meeting._store.commits
+
+    run(t())
+
+
+def test_timer_on_a_parked_round_clears_without_nudging(meeting):
+    """SM arms a timebox, then switches tickets — the parked round's
+    deadline clears quietly; a nudge for a round nobody's looking at
+    is noise."""
+    async def t():
+        boss = await join_as(meeting, "boss", uid="u1", sm=True)
+        rnd = await setup_round(meeting, boss, "SCRUM-1")
+        await stage(meeting, boss, "SCRUM-2")
+        await drain(meeting)
+        rnd.state.agent_log.clear()  # drop pick/estimate acks
+        await meeting.handle(
+            boss, msg("timer", value=1)
+        )  # arm 1s on SCRUM-1's round
+        assert rnd.state.timer_ends_at is not None
+        await meeting.handle(boss, msg("pick", key="SCRUM-2"))  # park it
+        await asyncio.sleep(1.3)
+        await drain(meeting)
+        assert rnd.state.timer_ends_at is None
+        assert "ok" not in rnd.state.agent_log
+        assert "SCRUM-1" not in meeting._armed_timers
+
+    run(t())

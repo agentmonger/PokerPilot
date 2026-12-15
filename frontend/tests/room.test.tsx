@@ -1056,6 +1056,17 @@ describe('keyboard shortcuts', () => {
     expect(ws.sent).toEqual([])
   })
 
+  it('ctrl/meta chords are not shortcuts', async () => {
+    const ws = await joinAndEnter('dev')
+    act(() => ws.receive({ event: 'state', state: voting() }))
+    ws.sent.length = 0
+    // Ctrl+R must still refresh; Ctrl+2 must still switch tabs
+    fireEvent.keyDown(window, { key: 'r', ctrlKey: true })
+    fireEvent.keyDown(window, { key: '2', metaKey: true })
+    fireEvent.keyDown(window, { key: '2', altKey: true })
+    expect(ws.sent).toEqual([])
+  })
+
   it('Escape closes the peek modal', async () => {
     const ws = await joinAndEnter('dev')
     act(() =>
