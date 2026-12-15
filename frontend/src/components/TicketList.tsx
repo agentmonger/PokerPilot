@@ -22,6 +22,30 @@ export default function TicketList({
   // two-tap confirm for removing a ticket whose round is still open —
   // a stray click shouldn't kill a live estimation
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null)
+  // "Create new Jira ticket" — work discovered mid-refinement gets
+  // filed to Jira straight from the session; it lands in the bucket
+  // below so it can be picked and estimated in this meeting
+  const [showNew, setShowNew] = useState(false)
+  const [newSummary, setNewSummary] = useState('')
+  const [newType, setNewType] = useState('Task')
+  const [newDesc, setNewDesc] = useState('')
+
+  const createTicket = () => {
+    const s = newSummary.trim()
+    if (!s) return
+    send({
+      action: 'create_ticket',
+      values: {
+        summary: s,
+        description: newDesc.trim(),
+        issue_type: newType,
+      },
+    })
+    setNewSummary('')
+    setNewDesc('')
+    setNewType('Task')
+    setShowNew(false)
+  }
 
   return (
     <div>
@@ -180,6 +204,64 @@ export default function TicketList({
           )
         })}
       </ul>
+      {/* "Create new Jira ticket" — a quiet text link under the list;
+          the SM files discovered work straight into Jira and the bucket */}
+      {isSM && (
+        <p className="mt-2 text-right">
+          <button
+            onClick={() => setShowNew((v) => !v)}
+            className="text-xs font-medium text-emerald-400 hover:text-emerald-300 hover:underline"
+          >
+            + Create new Jira ticket
+          </button>
+        </p>
+      )}
+      {isSM && showNew && (
+        <div className="mt-2 space-y-2 rounded-lg border border-emerald-800 bg-emerald-950/40 p-3">
+          <div className="flex gap-2">
+            <input
+              autoFocus
+              value={newSummary}
+              onChange={(e) => setNewSummary(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && createTicket()}
+              maxLength={255}
+              placeholder="Summary — e.g. Spike: evaluate Redis for sessions"
+              className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm outline-none focus:border-emerald-500"
+            />
+            <select
+              value={newType}
+              onChange={(e) => setNewType(e.target.value)}
+              className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-slate-300"
+            >
+              <option>Task</option>
+              <option>Story</option>
+              <option>Bug</option>
+            </select>
+          </div>
+          <textarea
+            value={newDesc}
+            onChange={(e) => setNewDesc(e.target.value)}
+            rows={2}
+            placeholder="Description (optional) — acceptance criteria, context…"
+            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm outline-none focus:border-emerald-500"
+          />
+          <div className="flex gap-2">
+            <button
+              onClick={createTicket}
+              disabled={!newSummary.trim()}
+              className="flex-1 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"
+            >
+              Create in Jira
+            </button>
+            <button
+              onClick={() => setShowNew(false)}
+              className="rounded-lg bg-slate-700 px-4 py-2 text-sm hover:bg-slate-600"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

@@ -6,7 +6,7 @@ import asyncio
 import time
 
 import app.ws as ws_mod
-from app.models import SessionPhase, TicketChange
+from app.models import SessionPhase, TicketChange, TicketType
 from app.ws import RoomManager
 from conftest import (
     FakeStore, FakeWS, admit_all, join_as, msg, run,
@@ -386,6 +386,116 @@ def test_close_with_no_round_is_noop(meeting):
         boss.clear()
         await meeting.handle(boss, msg("close"))
         assert boss.sent == []
+
+    run(t())
+
+
+# ---------- create_ticket (SM direct Jira write) ----------
+
+def test_create_ticket_sm_only(meeting):
+    async def t():
+        boss = await join_as(meeting, "boss", uid="u1", sm=True)
+        dev = await join_as(meeting, "dev", uid="u2")
+        await admit_all(meeting, boss)
+        await meeting.handle(
+            dev,
+            msg("create_ticket", values={"summary": "Sneaky ticket"}),
+        )
+        assert dev.errors()
+        assert not [
+            t
+            for t in meeting._store.list_tickets()
+            if t.key.startswith("TEST-")
+        ]
+
+    run(t())
+
+
+def test_create_ticket_files_and_buckets(meeting):
+    async def t():
+        boss = await join_as(meeting, "boss", uid="u1", sm=True)
+        await meeting.handle(
+            boss,
+            msg(
+                "create_ticket",
+                values={
+                    "summary": "Spike: rate limiting",
+                    "description": "research token buckets",
+                    "issue_type": "Story",
+                },
+            ),
+        )
+        (t,) = [
+            x
+            for x in meeting._store.list_tickets()
+            if x.key.startswith("TEST-")
+        ]
+        assert t.summary == "Spike: rate limiting"
+        assert t.description == "research token buckets"
+        assert t.type == TicketType.STORY
+        # lands in the shared bucket — estimable this session
+        assert any(x.key == t.key for x in meeting.state.tickets)
+
+    run(t())
+
+
+def test_create_ticket_requires_summary(meeting):
+    async def t():
+        boss = await join_as(meeting, "boss", uid="u1", sm=True)
+        await meeting.handle(
+            boss, msg("create_ticket", values={"summary": "   "})
+        )
+        assert boss.errors()
+        assert not any(
+            x.key.startswith("TEST-") for x in meeting.state.tickets
+        )
+
+    run(t())
+
+
+def test_create_ticket_normalizes_type(meeting):
+    async def t():
+        boss = await join_as(meeting, "boss", uid="u1", sm=True)
+        await meeting.handle(
+            boss,
+            msg(
+                "create_ticket",
+                values={"summary": "X", "issue_type": "epic"},
+            ),
+        )
+        (t,) = [
+            x
+            for x in meeting._store.list_tickets()
+            if x.key.startswith("TEST-")
+        ]
+        assert t.type == TicketType.TASK
+
+    run(t())
+
+
+def test_create_ticket_store_failure_reports(meeting):
+    async def t():
+        boss = await join_as(meeting, "boss", uid="u1", sm=True)
+        meeting._store.create_issue = lambda *a, **k: None
+        await meeting.handle(
+            boss, msg("create_ticket", values={"summary": "X"})
+        )
+        assert boss.errors()
+        assert not any(
+            x.key.startswith("TEST-") for x in meeting.state.tickets
+        )
+
+    run(t())
+
+
+def test_create_ticket_summary_too_long(meeting):
+    async def t():
+        boss = await join_as(meeting, "boss", uid="u1", sm=True)
+        await meeting.handle(
+            boss,
+            msg("create_ticket", values={"summary": "x" * 600}),
+        )
+        assert boss.errors()
 
     run(t())
 

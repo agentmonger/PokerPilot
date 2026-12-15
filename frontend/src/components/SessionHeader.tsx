@@ -260,10 +260,7 @@ export default function SessionHeader({
         <div className="flex gap-2">
           <select
             value=""
-            onChange={(e) => {
-              setQueryInput(e.target.value)
-              onSearch(e.target.value)
-            }}
+            onChange={(e) => setQueryInput(e.target.value)}
             className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-slate-300"
           >
             {PRESETS.map((p) => (

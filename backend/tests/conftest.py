@@ -23,7 +23,12 @@ os.environ.setdefault("RATE_TICKETS_RPM", "0")
 os.environ.setdefault("RATE_TRANSCRIBE_RPM", "0")
 
 import app.ws as ws_mod  # noqa: E402
-from app.models import ClientMessage, SessionPhase, Ticket  # noqa: E402
+from app.models import (  # noqa: E402
+    ClientMessage,
+    SessionPhase,
+    Ticket,
+    TicketType,
+)
 from app.ws import Meeting  # noqa: E402
 
 run = asyncio.run
@@ -86,6 +91,26 @@ class FakeStore:
     def update_field(self, key: str, field: str, value: str) -> bool:
         self.field_updates.append((key, field, value))
         return True
+
+    def create_issue(
+        self, summary: str, description: str, issue_type: str
+    ) -> Ticket:
+        """Mint a TEST-n key — mirrors DemoStore/JiraRestClient so
+        create calls can be exercised end to end."""
+        n = len(self._tickets) + 1
+        while f"TEST-{n}" in self._tickets:
+            n += 1
+        t = Ticket(
+            key=f"TEST-{n}",
+            summary=summary.strip(),
+            description=description or "",
+            type={
+                "story": TicketType.STORY,
+                "bug": TicketType.BUG,
+            }.get((issue_type or "").lower(), TicketType.TASK),
+        )
+        self._tickets[t.key] = t
+        return t
 
     def list_statuses(self) -> list[str]:
         return ["To Do", "In Progress", "In Review", "Done"]

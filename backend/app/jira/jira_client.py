@@ -297,3 +297,28 @@ class JiraRestClient:
             json={"body": _text_to_adf(body)},
         )
         return self.get_ticket(key)
+
+    def create_issue(
+        self, summary: str, description: str, issue_type: str
+    ) -> Optional[Ticket]:
+        """File a new issue in the configured project. The project key
+        comes from the JQL (project = X) — without it there's nowhere
+        to file, so return None rather than guess."""
+        project = self.project_key()
+        if not project:
+            log.warning("create_issue: no project key in JQL %r",
+                        self._jql)
+            return None
+        fields: dict = {
+            "project": {"key": project},
+            "summary": summary.strip(),
+            "issuetype": {"name": issue_type or "Task"},
+        }
+        if (description or "").strip():
+            fields["description"] = _text_to_adf(description)
+        try:
+            resp = self._req("POST", "/issue", json={"fields": fields})
+            return self.get_ticket(resp.json()["key"])
+        except Exception as e:
+            log.warning("create_issue(%r) failed: %s", summary[:60], e)
+            return None

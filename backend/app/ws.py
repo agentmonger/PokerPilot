@@ -51,6 +51,7 @@ log = logging.getLogger(__name__)
 MAX_NAME_LEN = 40
 MAX_TEXT_LEN = 4000      # chat / field-change values
 MAX_QUERY_LEN = 500      # search text, ticket keys, change ids
+MAX_SUMMARY_LEN = 255    # Jira's hard limit on issue summaries
 _LOG_CAP = 500           # agent_log entries kept + broadcast per event
 _MAX_PENDING = 20        # join requests queued on the SM at once
 _MAX_SOCKETS = 100       # live sockets per room (pending + members)
@@ -63,6 +64,7 @@ _EXPENSIVE = frozenset(
         "search", "chat", "pick", "close", "propose", "approve",
         "adjust", "estimate", "review", "submit_changes",
         "approve_change", "reject_change", "kick", "end_session",
+        "create_ticket",
     }
 )
 
@@ -648,6 +650,7 @@ class Meeting:
             handler = {
                 "join": self._join,
                 "search": self._search,
+                "create_ticket": self._create_ticket,
                 "pick": self._pick,
                 "close": self._close,
                 "remove": self._remove_ticket,
@@ -969,6 +972,56 @@ class Meeting:
         self.state.tickets.extend(t for t in tickets if t.key not in have)
         self.state.last_query = jql or "project backlog (default)"
         await self.push_state()
+
+    async def _create_ticket(
+        self, ws: WebSocket, msg: ClientMessage
+    ) -> None:
+        """SM files a NEW Jira issue from the session UI — discovered
+        work mid-refinement shouldn't leave the room. Direct write (the
+        SM IS the approver, no review queue); the ticket lands in the
+        bucket so it can be picked and estimated like the rest.
+        msg.values = {summary, description, issue_type}."""
+        name = await self._require_sm(ws, "create tickets")
+        if name is None:
+            return
+        vals = msg.values or {}
+        summary = vals.get("summary")
+        summary = summary.strip() if isinstance(summary, str) else ""
+        if not summary:
+            await self._send_error(ws, "A new ticket needs a summary.")
+            return
+        if len(summary) > MAX_SUMMARY_LEN:
+            await self._send_error(
+                ws, f"Summary too long — Jira caps it at "
+                f"{MAX_SUMMARY_LEN} characters."
+            )
+            return
+        description = vals.get("description")
+        description = (
+            description.strip() if isinstance(description, str) else ""
+        )
+        if len(description) > MAX_TEXT_LEN:
+            await self._send_error(
+                ws, f"Description too long — keep it under "
+                f"{MAX_TEXT_LEN} characters."
+            )
+            return
+        it = vals.get("issue_type")
+        it = it.strip().title() if isinstance(it, str) else "Task"
+        if it not in ("Story", "Bug", "Task"):
+            it = "Task"
+        t = await asyncio.to_thread(
+            self._store.create_issue, summary, description, it
+        )
+        if t is None:
+            await self._send_error(
+                ws, "Could not create the ticket in Jira."
+            )
+            return
+        if not any(x.key == t.key for x in self.state.tickets):
+            self.state.tickets.append(t)
+        # _line already carries the updated state in its broadcast
+        await self._line(f"{name} created {t.key}: {t.summary}.")
 
     async def _remove_ticket(self, ws: WebSocket, msg: ClientMessage) -> None:
         name = await self._require_sm(ws, "prune the bucket")

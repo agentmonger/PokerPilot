@@ -128,10 +128,10 @@ class SessionState(BaseModel):
 
 class ClientMessage(BaseModel):
     """Everything a browser client can send."""
-    # join | search | pick | close | remove | clear | vote | approve |
-    # adjust | propose | chat | delegate | accept_delegate |
-    # decline_delegate | claim_sm | kick | approve_join | deny_join |
-    # end_session
+    # join | search | create_ticket | pick | close | remove | clear |
+    # vote | approve | adjust | propose | chat | delegate |
+    # accept_delegate | decline_delegate | claim_sm | kick |
+    # approve_join | deny_join | end_session
     action: str
     name: Optional[str] = None
     uid: Optional[str] = None             # join: per-tab identity token
@@ -143,7 +143,9 @@ class ClientMessage(BaseModel):
     ask: bool = False                  # search: translate via LLM first
     pm: bool = False                   # chat: private 1:1 with the facilitator
     key: Optional[str] = None            # pick: ticket to open a round on
-    values: Optional[dict] = None        # submit_changes: {id: edited value}
+    values: Optional[dict] = None        # submit_changes {id: edited};
+                                         # create_ticket {summary, desc,
+                                         # issue_type}
     dropped: Optional[list] = None       # submit_changes: rejected ids
 
 

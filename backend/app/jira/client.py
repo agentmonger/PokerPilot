@@ -32,6 +32,13 @@ class JiraClient(Protocol):
         """Apply one SM-approved field edit (summary/description/labels)."""
         ...
 
+    def create_issue(
+        self, summary: str, description: str, issue_type: str
+    ) -> Optional[Ticket]:
+        """File a NEW issue — returns the created ticket (real key +
+        browse url), None on failure."""
+        ...
+
     def list_statuses(self) -> list[str]:
         """Status names valid in this project — fed to the NL→JQL
         translator so it writes real names, not guesses."""

@@ -289,5 +289,31 @@ class DemoStore:
             return False
         return True
 
+    def create_issue(
+        self, summary: str, description: str, issue_type: str
+    ) -> Optional[Ticket]:
+        """Mint the next DEMO-N key so the demo exercises the real
+        create flow — the issue lands in the canned store and can be
+        picked/estimated like any other ticket."""
+        n = max(
+            (
+                int(k.split("-")[1])
+                for k in self._tickets
+                if k.startswith("DEMO-") and k.split("-")[1].isdigit()
+            ),
+            default=0,
+        ) + 1
+        t = Ticket(
+            key=f"DEMO-{n}",
+            summary=summary.strip(),
+            description=description or "",
+            type={
+                "story": TicketType.STORY,
+                "bug": TicketType.BUG,
+            }.get((issue_type or "").lower(), TicketType.TASK),
+        )
+        self._tickets[t.key] = t
+        return self.get_ticket(t.key)
+
     def list_statuses(self) -> list[str]:
         return sorted({t.status.value for t in self._tickets.values()})

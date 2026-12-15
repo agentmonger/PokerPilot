@@ -119,3 +119,22 @@ def test_list_tickets_returns_copies():
     t = s.list_tickets()[0]
     t.summary = "hacked"
     assert s.get_ticket(t.key).summary != "hacked"
+
+
+def test_create_issue_mints_next_demo_key():
+    s = _store()
+    t = s.create_issue("Spike: rate limiting", "research buckets", "Story")
+    assert t.key.startswith("DEMO-")
+    assert t.summary == "Spike: rate limiting"
+    assert t.type.value == "Story"
+    # it's a real board member now — searchable, gettable
+    assert s.get_ticket(t.key).description == "research buckets"
+    assert any(x.key == t.key for x in s.list_tickets())
+
+
+def test_create_issue_keys_never_collide():
+    s = _store()
+    a = s.create_issue("A", "", "Task")
+    b = s.create_issue("B", "", "Bug")
+    assert a.key != b.key
+    assert b.type.value == "Bug"
