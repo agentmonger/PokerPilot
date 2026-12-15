@@ -122,6 +122,9 @@ tuned to never hit humans:
   (spawns a facilitator) and `POST /api/transcribe` (CPU audio decode)
 - **Slowloris** — request headers must land in 15s
 - Trips return **429**, same as the in-app buckets (`backend/app/ratelimit.py`)
+- **Global ceilings** in the app itself bound the *distributed* case —
+  per-IP buckets can't stop a botnet with N IPs, so `MAX_ROOMS` (200)
+  and `MAX_TOTAL_SOCKETS` (1000) cap total size regardless of source
 
 Two things to know for a real deploy:
 

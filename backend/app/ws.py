@@ -2296,8 +2296,14 @@ class RoomManager:
         self._store = store
         self._rooms: dict[str, Meeting] = {}
 
-    def create(self) -> Meeting:
+    def create(self) -> Optional[Meeting]:
         self._evict_idle()
+        # global room ceiling — per-IP buckets only stop ONE loud
+        # source; a botnet with N IPs gets N buckets, so the room
+        # count itself needs a hard bound (<=0 disables)
+        cap = int(_env_float("MAX_ROOMS", 200))
+        if cap > 0 and len(self._rooms) >= cap:
+            return None
         session_id = secrets.token_urlsafe(9)
         room = Meeting(session_id, self._store)
         self._rooms[session_id] = room
@@ -2305,6 +2311,18 @@ class RoomManager:
 
     def get(self, session_id: str) -> Optional[Meeting]:
         return self._rooms.get(session_id)
+
+    def sockets_full(self) -> bool:
+        """Global socket ceiling — same distributed-flood hole as the
+        room cap: per-socket buckets police messages, not how many
+        connections the process holds open (<=0 disables)."""
+        cap = int(_env_float("MAX_TOTAL_SOCKETS", 1000))
+        return cap > 0 and self.total_sockets() >= cap
+
+    def total_sockets(self) -> int:
+        # list() — create()/evict mutate _rooms from the HTTP
+        # threadpool while this iterates on the event loop
+        return sum(len(r._connections) for r in list(self._rooms.values()))
 
     def load(self) -> None:
         """Rehydrate snapshots back into live rooms on boot. Sockets

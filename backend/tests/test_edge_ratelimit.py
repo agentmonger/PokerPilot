@@ -247,3 +247,65 @@ def test_valid_frame_resets_bad_streak(client):
         ws.send_text("not json")
         with pytest.raises(WebSocketDisconnect):
             ws.receive_text()
+
+
+# ---------------------- global ceilings (PP-48) ----------------------
+# Per-IP/per-socket buckets stop ONE loud source — a distributed flood
+# (N IPs, N buckets) only these global caps can bound.
+
+def test_global_room_cap_refuses_create(client, monkeypatch):
+    from app.main import rooms
+
+    monkeypatch.setenv("MAX_ROOMS", str(len(rooms._rooms)))
+    r = client.post("/api/sessions")
+    assert r.status_code == 429
+    assert "capacity" in r.json()["detail"]
+
+
+def test_global_room_cap_zero_disables(client, monkeypatch):
+    monkeypatch.setenv("MAX_ROOMS", "0")
+    assert client.post("/api/sessions").status_code == 200
+
+
+def test_idle_room_evicts_before_cap_refuses(client, monkeypatch):
+    """The cap must count LIVE rooms — an idle past-TTL room has to
+    free its slot before create refuses."""
+    import time
+
+    from app.main import rooms
+
+    sid = client.post("/api/sessions").json()["session_id"]
+    rooms._rooms[sid]._last_active = time.time() - 90000  # past TTL
+    monkeypatch.setenv("ROOM_TTL_HOURS", "1")
+    monkeypatch.setenv("MAX_ROOMS", str(len(rooms._rooms)))
+    # cap == current count, but the stale room evicts → create fits
+    assert client.post("/api/sessions").status_code == 200
+
+
+def test_global_socket_cap_closes_newcomer_4431(client, monkeypatch):
+    monkeypatch.setenv("MAX_TOTAL_SOCKETS", "1")
+    sid = client.post("/api/sessions").json()["session_id"]
+    with client.websocket_connect(f"/ws/{sid}"):
+        # first socket holds the one global slot — the next is refused
+        with client.websocket_connect(f"/ws/{sid}") as second:
+            with pytest.raises(WebSocketDisconnect) as e:
+                second.receive_text()
+            assert e.value.code == 4431
+
+
+def test_sockets_full_counts_across_rooms(monkeypatch):
+    """The ceiling is global — sockets spread over many rooms still
+    total against it."""
+    mgr = ws_mod.RoomManager(FakeStore())
+    r1 = mgr.create()
+    r2 = mgr.create()
+    run(r1.connect(FakeWS()))
+    run(r2.connect(FakeWS()))
+    run(r2.connect(FakeWS()))
+    assert mgr.total_sockets() == 3
+    monkeypatch.setenv("MAX_TOTAL_SOCKETS", "3")
+    assert mgr.sockets_full()
+    monkeypatch.setenv("MAX_TOTAL_SOCKETS", "4")
+    assert not mgr.sockets_full()
+    monkeypatch.setenv("MAX_TOTAL_SOCKETS", "0")
+    assert not mgr.sockets_full()  # disabled

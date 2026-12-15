@@ -98,6 +98,10 @@ def create_session(request: Request) -> dict:
     if not _sessions_rl.allow(client_key(request)):
         raise HTTPException(429, "Slow down — too many new sessions.")
     room = rooms.create()
+    if room is None:
+        raise HTTPException(
+            429, "Service at capacity — try again shortly."
+        )
     return {"session_id": room.state.session_id}
 
 
@@ -120,6 +124,12 @@ async def session_ws(websocket: WebSocket, session_id: str) -> None:
         # HTTP 403 rejection, so the browser would never see code 4404
         await websocket.accept()
         await websocket.close(code=4404)
+        return
+    if rooms.sockets_full():
+        # global capacity — 4431 so the client shows "service busy",
+        # not the per-room 4429 "session full"
+        await websocket.accept()
+        await websocket.close(code=4431)
         return
 
     await room.connect(websocket)
