@@ -28,7 +28,10 @@ services:
       OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.1:8b}
     entrypoint: ["sh", "-c"]
     command:
-      - "until ollama list >/dev/null 2>&1; do sleep 2; done; ollama pull \"$OLLAMA_MODEL\""
+      # $$OLLAMA_MODEL escapes compose's parse-time interpolation — the
+      # CONTAINER's env expands it (a bare $ resolves to "" on hosts
+      # without the var set and the pull fails with "invalid model name")
+      - "until ollama list >/dev/null 2>&1; do sleep 2; done; ollama pull \"$$OLLAMA_MODEL\""
     restart: "no"
 
   backend:
