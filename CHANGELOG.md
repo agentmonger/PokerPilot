@@ -3,6 +3,14 @@
 All notable changes to PokerPilot. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- NL→JQL translation cache — repeated "ask AI" backlog searches skip
+  the model entirely (exact-normalized matching; config changes
+  invalidate automatically)
+
 ## [v0.1.0] — 2025-12-13
 
 First public release. AGPL-3.0.
