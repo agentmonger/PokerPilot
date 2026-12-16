@@ -5,6 +5,7 @@ Llama model, with no sprint data ever leaving your machine.**
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 [![CI](https://github.com/agentmonger/PokerPilot/actions/workflows/ci.yml/badge.svg)](https://github.com/agentmonger/PokerPilot/actions/workflows/ci.yml)
+[![Site](https://img.shields.io/badge/site-pokerpilot.agentmonger.com-green)](https://pokerpilot.agentmonger.com)
 
 The LLM doesn't just tally votes — it *facilitates*: presents tickets,
 moderates the discussion, answers questions, captures requested ticket
