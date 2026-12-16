@@ -164,3 +164,98 @@ def test_to_jql_returns_repair_even_if_it_also_fails(monkeypatch):
     _llm(monkeypatch, "BROKEN1", "BROKEN2")
     out = nlq.to_jql("x", validate=lambda j: "still bad")
     assert out == "BROKEN2"
+
+
+def test_placeholder_project_clause_is_stripped(monkeypatch):
+    """No configured project + a hallucinated `project = "project
+    name"` — a clause that can only produce empty boards."""
+    monkeypatch.delenv("JIRA_JQL", raising=False)
+    _llm(
+        monkeypatch,
+        'project = "project name" AND status = "To Do"',
+    )
+    out = nlq.to_jql("open tickets")
+    assert out == 'status = "To Do"'
+
+
+def test_invented_uppercase_project_key_is_kept(monkeypatch):
+    """DEMO / FOO-shaped keys look like real Jira projects — without a
+    configured scope they stay; only obvious placeholders are cut."""
+    monkeypatch.delenv("JIRA_JQL", raising=False)
+    _llm(monkeypatch, "project = DEMO AND issuetype = Story")
+    out = nlq.to_jql("stories in the demo project")
+    assert out == "project = DEMO AND issuetype = Story"
+
+
+def test_person_placeholder_clauses_are_stripped(monkeypatch):
+    """`assignee = "name"` is the same hallucination as `project =
+    "project name"` — a literal placeholder that matches nobody."""
+    monkeypatch.delenv("JIRA_JQL", raising=False)
+    _llm(
+        monkeypatch,
+        'status = "To Do" AND (assignee = "name" OR '
+        'reporter = "name") AND "Story point estimate" IS EMPTY',
+    )
+    out = nlq.to_jql("get opne tikets")
+    assert out == 'status = "To Do" AND "Story point estimate" IS EMPTY'
+
+
+def test_invalid_gets_one_lenient_retry(monkeypatch):
+    """A typo'd request makes small models declare INVALID — retry
+    once asked to interpret loosely before erroring the SM."""
+    monkeypatch.delenv("JIRA_JQL", raising=False)
+    llm = _llm(monkeypatch, "INVALID", 'status = "To Do"')
+    out = nlq.to_jql("open tikates")
+    assert out == 'status = "To Do"'
+    assert len(llm.prompts) == 2
+    assert "spelling" in llm.prompts[1]
+
+
+def test_unmutated_empty_is_kept_without_retry(monkeypatch):
+    """A faithful translation that matches nothing stays empty — an
+    honest zero must not burn a corrective turn second-guessing."""
+    monkeypatch.delenv("JIRA_JQL", raising=False)
+    llm = _llm(monkeypatch, 'status = "To Do"')
+    out = nlq.to_jql(
+        "open tickets", validate=lambda j: "matched no tickets"
+    )
+    assert out == 'status = "To Do"'
+    assert len(llm.prompts) == 1
+
+
+def test_mutated_empty_still_retries(monkeypatch):
+    """An empty board on an answer enforcement had to fix smells like
+    a hallucinated clause — that one IS worth a corrective turn."""
+    monkeypatch.delenv("JIRA_JQL", raising=False)
+    llm = _llm(
+        monkeypatch,
+        'project = "project name" AND status = "To Do"',
+        'status = "To Do"',
+    )
+    out = nlq.to_jql(
+        "open tickets", validate=lambda j: "matched no tickets"
+    )
+    assert out == 'status = "To Do"'
+    assert len(llm.prompts) == 2
+
+
+def test_leniency_then_empty_uses_its_own_mutation(monkeypatch):
+    """INVALID → leniency success → empty board: the retry's own flag
+    drives the keep/retry call (the first attempt set none)."""
+    monkeypatch.delenv("JIRA_JQL", raising=False)
+    _llm(monkeypatch, "INVALID", 'status = "To Do"')
+    out = nlq.to_jql(
+        "open tikates", validate=lambda j: "matched no tickets"
+    )
+    assert out == 'status = "To Do"'
+
+
+def test_invalid_twice_raises_with_the_original_text(monkeypatch):
+    """When both shots declare INVALID the SM's error shows their own
+    words — not the augmented retry prompt."""
+    monkeypatch.delenv("JIRA_JQL", raising=False)
+    _llm(monkeypatch, "INVALID", "INVALID")
+    with pytest.raises(RuntimeError) as e:
+        nlq.to_jql("open tikates")
+    assert "open tikates" in str(e.value)
+    assert "spelling" not in str(e.value)

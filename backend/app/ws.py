@@ -1150,7 +1150,10 @@ class Meeting:
 
                 def _check(j: str) -> str | None:
                     try:
-                        self._store.list_tickets(j)
+                        if not self._store.list_tickets(j):
+                            # an empty board is a rejection too — the
+                            # model may have hallucinated a clause
+                            return "matched no tickets"
                         return None
                     except Exception as e:
                         return str(e)
