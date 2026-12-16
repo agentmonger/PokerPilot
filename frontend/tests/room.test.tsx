@@ -775,6 +775,38 @@ describe('search staging', () => {
     ).toHaveLength(1)
   })
 
+  it('Ask AI on an empty box flashes required and sends nothing', async () => {
+    const ws = await joinAndEnter('boss', { creator: true })
+    pushState(ws, state())
+    fireEvent.click(screen.getByRole('button', { name: 'Ask AI' }))
+    expect(
+      ws.sent.filter((m) => m.action === 'search')
+    ).toHaveLength(0)
+    expect(
+      screen.getByPlaceholderText(/Plain English or JQL/).className
+    ).toContain('border-rose-500')
+  })
+
+  it('Search on an empty box still runs the default backlog', async () => {
+    const ws = await joinAndEnter('boss', { creator: true })
+    pushState(ws, state())
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+    expect(ws.last()).toMatchObject({ action: 'search', text: '' })
+  })
+
+  it('clicking the ran caption loads the JQL into the search box', async () => {
+    const ws = await joinAndEnter('boss', { creator: true })
+    pushState(ws, state({ last_query: 'status = "To Do"' }))
+    fireEvent.click(screen.getByText(/ran: status = "To Do"/))
+    expect(
+      (
+        screen.getByPlaceholderText(
+          /Plain English or JQL/
+        ) as HTMLInputElement
+      ).value
+    ).toBe('status = "To Do"')
+  })
+
   it('voters never get a staging panel even if a results event arrives', async () => {
     const ws = await joinAndEnter('dev')
     pushState(ws, state())

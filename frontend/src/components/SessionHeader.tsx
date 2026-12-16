@@ -57,6 +57,19 @@ export default function SessionHeader({
   results: Ticket[] | null
   onClearResults: () => void
 }) {
+  // the AI path with nothing to translate is meaningless — the
+  // backend would silently drop it; flash the box instead. Empty
+  // Search stays: '' is the "Project backlog" preset (default JQL)
+  const [queryNeeded, setQueryNeeded] = useState(false)
+  const doSearch = (text: string, ask = false) => {
+    const t = text.trim()
+    if (!t && ask) {
+      setQueryNeeded(true)
+      window.setTimeout(() => setQueryNeeded(false), 1600)
+      return
+    }
+    onSearch(t, ask)
+  }
   // ending the room closes it for EVERYONE — a modal stops the
   // click-and-go SM and spells out what wraps before it's gone
   const [showEnd, setShowEnd] = useState(false)
@@ -317,20 +330,24 @@ export default function SessionHeader({
               if (e.key === 'Enter') {
                 const t = queryInput.trim()
                 // English on Enter means "ask the AI" — JQL runs raw
-                onSearch(t, !looksLikeJQL(t))
+                doSearch(t, !looksLikeJQL(t))
               }
             }}
             placeholder='Plain English or JQL — Enter searches either way'
-            className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+            className={`flex-1 rounded-lg border bg-slate-950 px-3 py-2 text-sm outline-none focus:border-indigo-500 ${
+              queryNeeded
+                ? 'border-rose-500 ring-2 ring-rose-500/50'
+                : 'border-slate-700'
+            }`}
           />
           <button
-            onClick={() => onSearch(queryInput.trim())}
+            onClick={() => doSearch(queryInput)}
             className="rounded-lg bg-slate-700 px-4 py-2 text-sm font-semibold hover:bg-slate-600"
           >
             Search
           </button>
           <button
-            onClick={() => onSearch(queryInput.trim(), true)}
+            onClick={() => doSearch(queryInput, true)}
             disabled={asking}
             className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold hover:bg-indigo-500 disabled:opacity-40"
             title="Let the AI translate plain English into JQL and run it"
@@ -340,12 +357,17 @@ export default function SessionHeader({
           <VoiceBar onText={(t) => onSearch(t, true)} onError={onError} />
         </div>
       )}
-      {/* what actually ran — shown as a caption, never written back
-          into the input (that mangled English sent to Ask AI) */}
+      {/* what actually ran — a caption, never auto-written into the
+          input (that would mangle the English sent to Ask AI); click
+          to load it for editing — Enter then runs it as raw JQL */}
       {isSM && !!state?.last_query && (
-        <p className="-mt-2 font-mono text-xs text-slate-500">
+        <button
+          onClick={() => setQueryInput(state?.last_query ?? '')}
+          title="Load this JQL into the search box to tweak it"
+          className="-mt-2 block font-mono text-xs text-slate-500 hover:text-indigo-300"
+        >
           ran: {state.last_query}
-        </p>
+        </button>
       )}
 
       {/* staging list — SM-only scratch space between "search Jira" and
@@ -376,7 +398,7 @@ export default function SessionHeader({
                   No tickets matched — that ran as a literal summary
                   search.{' '}
                   <button
-                    onClick={() => onSearch(queryInput.trim(), true)}
+                    onClick={() => doSearch(queryInput, true)}
                     disabled={asking}
                     className="font-semibold text-indigo-300 hover:text-indigo-200 disabled:opacity-40"
                   >
