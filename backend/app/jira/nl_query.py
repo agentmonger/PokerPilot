@@ -5,9 +5,17 @@
 Deliberately NOT an agent: no ReAct loop, no tools, no state — a single
 prompt-in/JQL-out translation, same pattern as voice.py's transcriber.
 Reuses the shared ChatOllama client from agent.graph.
+
+Successful translations are cached by normalized text + a context
+fingerprint (project + status names): repeated asks cost zero model
+turns, and a config change invalidates itself instead of serving
+stale JQL. Deliberately exact-normalized matching only — "open" and
+"closed" tickets are ~90% similar strings with opposite meaning, so
+fuzzy matching is off the table.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 
@@ -77,6 +85,25 @@ def _project_key() -> str | None:
     return m.group(1) if m else None
 
 
+_CACHE: dict[str, str] = {}
+_CACHE_MAX = 500
+
+
+def _cache_key(text: str, statuses: list[str] | None) -> str:
+    """Normalized request + a fingerprint of everything that shapes the
+    answer — new statuses or a new configured project must not see
+    yesterday's JQL."""
+    norm = re.sub(r"\s+", " ", text.strip().lower())
+    ctx = hashlib.sha1(
+        (
+            (_project_key() or "")
+            + "|"
+            + "|".join(sorted(statuses or []))
+        ).encode()
+    ).hexdigest()[:12]
+    return f"{ctx}:{norm}"
+
+
 def to_jql(
     text: str,
     statuses: list[str] | None = None,
@@ -84,6 +111,25 @@ def to_jql(
 ) -> str:
     """Translate a natural-language request into JQL. Raises RuntimeError
     if the LLM is unreachable or the request isn't translatable.
+    Successful answers are remembered — an identical ask costs no model
+    turn the second time."""
+    key = _cache_key(text, statuses)
+    if key in _CACHE:
+        _CACHE[key] = _CACHE.pop(key)
+        return _CACHE[key]
+    jql = _to_jql_fresh(text, statuses, validate)
+    if len(_CACHE) >= _CACHE_MAX:
+        _CACHE.pop(next(iter(_CACHE)))
+    _CACHE[key] = jql
+    return jql
+
+
+def _to_jql_fresh(
+    text: str,
+    statuses: list[str] | None = None,
+    validate=None,
+) -> str:
+    """The uncached path: LLM translate + self-correction layers.
     `statuses` are the project's real status names — feeding them to the
     model stops it inventing 'Todo' instead of 'To Do'.
     `validate` (jql -> error-or-None) adds one bounded self-correction:

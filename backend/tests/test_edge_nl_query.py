@@ -30,6 +30,15 @@ def _llm(monkeypatch, *outs: str) -> _SeqLLM:
     return llm
 
 
+@pytest.fixture(autouse=True)
+def _clear_cache():
+    """The translation cache is module state — never let one test's
+    answer feed the next."""
+    nlq._CACHE.clear()
+    yield
+    nlq._CACHE.clear()
+
+
 # ---------- _canon_status ----------
 
 def test_canon_status_maps_space_case_insensitive():
@@ -259,3 +268,44 @@ def test_invalid_twice_raises_with_the_original_text(monkeypatch):
         nlq.to_jql("open tikates")
     assert "open tikates" in str(e.value)
     assert "spelling" not in str(e.value)
+
+
+# ---------- translation cache ----------
+
+def test_identical_query_served_from_cache(monkeypatch):
+    """Second identical ask costs zero model turns."""
+    monkeypatch.delenv("JIRA_JQL", raising=False)
+    llm = _llm(monkeypatch, 'status = "To Do"')
+    assert nlq.to_jql("open tickets") == 'status = "To Do"'
+    assert nlq.to_jql("open tickets") == 'status = "To Do"'
+    assert len(llm.prompts) == 1
+
+
+def test_normalization_hits_cache(monkeypatch):
+    """Case/whitespace differences resolve to the same cached answer."""
+    monkeypatch.delenv("JIRA_JQL", raising=False)
+    llm = _llm(monkeypatch, 'status = "To Do"')
+    nlq.to_jql("open tickets")
+    assert nlq.to_jql("Open   TICKETS") == 'status = "To Do"'
+    assert len(llm.prompts) == 1
+
+
+def test_failures_are_not_cached(monkeypatch):
+    """An INVALID raise leaves no trace — the next ask retries the
+    model instead of serving a remembered failure."""
+    monkeypatch.delenv("JIRA_JQL", raising=False)
+    llm = _llm(monkeypatch, "INVALID", "INVALID", "INVALID", "INVALID")
+    for _ in range(2):
+        with pytest.raises(RuntimeError):
+            nlq.to_jql("junk")
+    assert len(llm.prompts) == 4
+
+
+def test_new_statuses_change_the_fingerprint(monkeypatch):
+    """A different status vocabulary means a different cache entry —
+    stale JQL can't cross a config change."""
+    monkeypatch.delenv("JIRA_JQL", raising=False)
+    llm = _llm(monkeypatch, 'status = "To Do"', 'status = "Open"')
+    assert nlq.to_jql("x", statuses=["To Do"]) == 'status = "To Do"'
+    assert nlq.to_jql("x", statuses=["Open"]) == 'status = "Open"'
+    assert len(llm.prompts) == 2
