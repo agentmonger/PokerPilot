@@ -56,3 +56,6 @@ docs/
 
 # raw demo recordings (the README gif lives in .github/)
 demo-take/
+
+# local compose overrides (e.g. host-Ollama overrides for dev/demo)
+docker-compose.override.yml
