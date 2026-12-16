@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PokerPilot — AI planning poker facilitator, 100% local</title>
+<meta name="description" content="An AI facilitator that runs your planning poker — powered by a local Llama model, with no sprint data ever leaving your machine.">
+<meta property="og:title" content="PokerPilot — AI planning poker facilitator, 100% local">
+<meta property="og:description" content="A local Llama agent facilitates the whole round — discussion, vote spread, estimate proposal, Jira write-back. Human approves everything.">
+<meta property="og:image" content="social-preview.png">
+<meta property="og:type" content="website">
+<style>
+  :root {
+    --bg: #0a0f0d;
+    --panel: #111916;
+    --border: #1f2b26;
+    --text: #e7efe9;
+    --muted: #8fa398;
+    --green: #34d399;
+    --green-dim: #10b981;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 960px; margin: 0 auto; padding: 0 24px; }
+
+  /* nav */
+  nav {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 20px 0; border-bottom: 1px solid var(--border);
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; }
+  .brand img { height: 28px; width: 28px; }
+  .nav-links a {
+    color: var(--muted); text-decoration: none; margin-left: 24px; font-size: 14px;
+  }
+  .nav-links a:hover { color: var(--green); }
+
+  /* hero */
+  .hero { text-align: center; padding: 84px 0 64px; }
+  .badge {
+    display: inline-block; font-size: 13px; color: var(--green);
+    border: 1px solid var(--green); border-radius: 999px;
+    padding: 4px 14px; margin-bottom: 24px; letter-spacing: .02em;
+  }
+  h1 {
+    font-size: clamp(32px, 5.5vw, 52px); font-weight: 800;
+    line-height: 1.15; letter-spacing: -0.02em; margin-bottom: 20px;
+  }
+  h1 em { font-style: normal; color: var(--green); }
+  .sub {
+    font-size: 18px; color: var(--muted); max-width: 620px;
+    margin: 0 auto 36px;
+  }
+  .ctas { display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; }
+  .btn {
+    display: inline-block; padding: 13px 28px; border-radius: 10px;
+    font-weight: 600; font-size: 15px; text-decoration: none;
+    transition: transform .08s ease;
+  }
+  .btn:hover { transform: translateY(-1px); }
+  .btn-primary { background: var(--green); color: #06251a; }
+  .btn-ghost { border: 1px solid var(--border); color: var(--text); background: var(--panel); }
+
+  /* demo */
+  .demo { padding: 24px 0 72px; }
+  .demo video {
+    width: 100%; border-radius: 14px; border: 1px solid var(--border);
+    background: #000; display: block;
+  }
+  .demo p.caption { text-align: center; color: var(--muted); font-size: 14px; margin-top: 12px; }
+
+  /* features */
+  h2 { font-size: 28px; font-weight: 750; letter-spacing: -0.01em; margin-bottom: 8px; }
+  .section-sub { color: var(--muted); margin-bottom: 36px; }
+  .features { padding: 64px 0; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 20px; }
+  .card {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 14px; padding: 26px;
+  }
+  .card h3 { font-size: 17px; margin-bottom: 10px; color: var(--green); }
+  .card p { color: var(--muted); font-size: 15px; }
+
+  /* how it works */
+  .how { padding: 64px 0; border-top: 1px solid var(--border); }
+  .steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 20px; }
+  .step { padding: 24px; }
+  .step .n {
+    font-size: 13px; color: var(--green); font-weight: 700;
+    border: 1px solid var(--border); background: var(--panel);
+    width: 34px; height: 34px; border-radius: 10px;
+    display: flex; align-items: center; justify-content: center; margin-bottom: 14px;
+  }
+  .step h3 { font-size: 16px; margin-bottom: 8px; }
+  .step p { color: var(--muted); font-size: 14.5px; }
+
+  /* install */
+  .install { padding: 64px 0; border-top: 1px solid var(--border); text-align: center; }
+  pre {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+    padding: 22px 26px; font-size: 15px; overflow-x: auto; text-align: left;
+    max-width: 620px; margin: 28px auto; color: var(--text);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  pre .c { color: var(--muted); }
+  .note { color: var(--muted); font-size: 14px; max-width: 560px; margin: 0 auto; }
+
+  /* honesty */
+  .honest { padding: 56px 0; border-top: 1px solid var(--border); }
+  .honest blockquote {
+    border-left: 3px solid var(--green); padding-left: 22px;
+    color: var(--muted); font-size: 16px; max-width: 720px;
+  }
+
+  /* footer */
+  footer {
+    border-top: 1px solid var(--border); padding: 40px 0 56px;
+    color: var(--muted); font-size: 14px;
+    display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;
+  }
+  footer a { color: var(--muted); text-decoration: none; margin-left: 18px; }
+  footer a:hover { color: var(--green); }
+  .agentmonger { display: flex; align-items: center; gap: 8px; }
+  .agentmonger img { height: 20px; width: 20px; opacity: .8; }
+
+  @media (max-width: 600px) {
+    .nav-links a { margin-left: 14px; }
+    .hero { padding: 56px 0 48px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <nav>
+    <div class="brand">
+      <img src="logo-agentmonger.png" alt="PokerPilot">
+      <span>PokerPilot</span>
+    </div>
+    <div class="nav-links">
+      <a href="#features">Features</a>
+      <a href="#how">How it works</a>
+      <a href="#install">Install</a>
+      <a href="https://github.com/agentmonger/PokerPilot">GitHub</a>
+    </div>
+  </nav>
+
+  <section class="hero">
+    <div class="badge">AGPL · local-first · docker compose up</div>
+    <h1>An AI facilitator that runs your <em>planning poker</em></h1>
+    <p class="sub">
+      Powered by a local Llama model — your backlog and discussion never leave
+      your machine. Pilot moderates the discussion, captures ticket edits,
+      reads the vote spread, and proposes a consensus estimate.
+      A human approves everything before it hits Jira.
+    </p>
+    <div class="ctas">
+      <a class="btn btn-primary" href="https://github.com/agentmonger/PokerPilot">Star on GitHub</a>
+      <a class="btn btn-ghost" href="#install">Try the demo — one command</a>
+    </div>
+  </section>
+
+  <section class="demo">
+    <video src="demo.mp4" poster="social-preview.png" controls muted playsinline></video>
+    <p class="caption">Demo mode — a local Llama 3.1 agent facilitates a full round: backlog search → discussion → vote → estimate → Jira write-back.</p>
+  </section>
+
+  <section class="features" id="features">
+    <h2>Why it exists</h2>
+    <p class="section-sub">Planning poker tools tally votes. PokerPilot <em>facilitates</em>.</p>
+    <div class="grid">
+      <div class="card">
+        <h3>Local-first privacy</h3>
+        <p>Ollama + Llama 3.1 run on your hardware. No sprint data, backlog, or discussion ever goes to a third-party AI API.</p>
+      </div>
+      <div class="card">
+        <h3>A facilitator, not a scorecard</h3>
+        <p>A LangGraph ReAct agent with real tools drives the session — presents tickets, moderates discussion, answers questions, weighs the spread.</p>
+      </div>
+      <div class="card">
+        <h3>Refine while you estimate</h3>
+        <p>"Change the title to…" said in chat gets captured into a batch-review modal — one submit writes every approved edit back to Jira.</p>
+      </div>
+      <div class="card">
+        <h3>Human keeps final say</h3>
+        <p>The agent proposes; the Scrum Master approves or adjusts. Estimates and edits only reach Jira after an explicit sign-off.</p>
+      </div>
+      <div class="card">
+        <h3>Real multiplayer</h3>
+        <p>WebSocket sessions with invite links, SM-gated joins, role delegation, private 1:1 channel with the facilitator, optional voice input.</p>
+      </div>
+      <div class="card">
+        <h3>Swap the model</h3>
+        <p>One env var — <code>OLLAMA_MODEL</code>. qwen2.5:14b for a smarter facilitator, llama3.2:3b for a lighter one. No code changes.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="how" id="how">
+    <h2>How a round works</h2>
+    <p class="section-sub">Discussion first — cards stay hidden until everyone's talked.</p>
+    <div class="steps">
+      <div class="step">
+        <div class="n">1</div>
+        <h3>Discuss</h3>
+        <p>Pilot presents the ticket and moderates. Requested field edits are extracted for batch review — no anchoring, cards hidden.</p>
+      </div>
+      <div class="step">
+        <div class="n">2</div>
+        <h3>Vote</h3>
+        <p>Fibonacci cards reveal together. Pilot analyzes the spread and what the outliers were thinking.</p>
+      </div>
+      <div class="step">
+        <div class="n">3</div>
+        <h3>Commit</h3>
+        <p>Pilot proposes a consensus estimate. The SM approves or adjusts — then story points, comments, and edits write back to Jira.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="install" id="install">
+    <h2>Try it in one command</h2>
+    <p class="section-sub">Demo mode ships a canned backlog — no Jira account needed.</p>
+    <pre><span class="c"># needs Docker + Ollama</span>
+git clone https://github.com/agentmonger/PokerPilot
+cd PokerPilot
+docker compose up</pre>
+    <p class="note">
+      Open <code>http://localhost:5173</code> — a seeded demo session is waiting.
+      Point it at real Jira later with three env vars:
+      <code>JIRA_DOMAIN</code>, <code>JIRA_EMAIL</code>, <code>JIRA_API_TOKEN</code>.
+    </p>
+  </section>
+
+  <section class="honest">
+    <h2>Honest notes</h2>
+    <p class="section-sub">What an 8B model is actually good at.</p>
+    <blockquote>
+      A local 8B model is a capable facilitator — it tracks who voted, summarizes
+      discussion, drafts Jira comments — and is occasionally confidently wrong on
+      estimates. The design leans on that: nothing touches Jira without human
+      approval. Want a smarter facilitator? It's one env var away.
+    </blockquote>
+  </section>
+
+  <footer>
+    <div class="agentmonger">
+      <img src="logo-agentmonger.png" alt="agentmonger">
+      <span>An <a href="https://agentmonger.com" style="margin-left:0">agentmonger</a> project · AGPL-3.0</span>
+    </div>
+    <div>
+      <a href="https://github.com/agentmonger/PokerPilot">GitHub</a>
+      <a href="https://github.com/agentmonger/PokerPilot/discussions">Discussions</a>
+      <a href="https://dev.to/solomona/i-built-an-ai-scrum-master-that-runs-100-locally-your-backlog-never-leaves-your-machine-4o98">Build story</a>
+    </div>
+  </footer>
+
+</div>
+</body>
+</html>
