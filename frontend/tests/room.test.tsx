@@ -736,6 +736,45 @@ describe('search staging', () => {
     expect(screen.getByText('SCRUM-9 summary')).toBeTruthy()
   })
 
+  it('a miss on a literal summary search offers the Ask AI hint', async () => {
+    const ws = await joinAndEnter('boss', { creator: true })
+    // "get all tickets" + the Search button ran summary ~ "…" raw
+    fireEvent.change(
+      screen.getByPlaceholderText(/Plain English or JQL/),
+      { target: { value: 'get all tickets' } }
+    )
+    pushState(ws, state({ last_query: 'summary ~ "get all tickets"' }))
+    pushResults(ws, [])
+    expect(
+      screen.getByText(/that ran as a literal summary search/)
+    ).toBeTruthy()
+    // search bar's Ask AI + the hint's — click the hint, it re-asks
+    const askBtns = screen.getAllByRole('button', { name: 'Ask AI' })
+    expect(askBtns).toHaveLength(2)
+    fireEvent.click(askBtns[1])
+    expect(ws.last()).toMatchObject({
+      action: 'search',
+      text: 'get all tickets',
+      ask: true,
+    })
+  })
+
+  it('a miss on an AI/JQL query keeps the generic message', async () => {
+    const ws = await joinAndEnter('boss', { creator: true })
+    pushState(
+      ws,
+      state({ last_query: 'project = SCRUM ORDER BY created DESC' })
+    )
+    pushResults(ws, [])
+    expect(
+      screen.getByText(/try rephrasing or a preset/)
+    ).toBeTruthy()
+    // only the search bar's Ask AI — no hint was offered
+    expect(
+      screen.getAllByRole('button', { name: 'Ask AI' })
+    ).toHaveLength(1)
+  })
+
   it('voters never get a staging panel even if a results event arrives', async () => {
     const ws = await joinAndEnter('dev')
     pushState(ws, state())

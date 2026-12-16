@@ -367,7 +367,26 @@ export default function SessionHeader({
           </div>
           {results.length === 0 ? (
             <p className="px-1 pb-1 text-xs text-slate-500">
-              No tickets matched — try rephrasing or a preset.
+              {/* the Search button wraps plain words in summary ~ — a
+                  miss there is natural language sent down the literal
+                  path, not a dead end: offer the Ask AI translate */}
+              {/^summary\s*~/i.test(state?.last_query ?? '') &&
+              !looksLikeJQL(queryInput) ? (
+                <>
+                  No tickets matched — that ran as a literal summary
+                  search.{' '}
+                  <button
+                    onClick={() => onSearch(queryInput.trim(), true)}
+                    disabled={asking}
+                    className="font-semibold text-indigo-300 hover:text-indigo-200 disabled:opacity-40"
+                  >
+                    Ask AI
+                  </button>{' '}
+                  understands plain English.
+                </>
+              ) : (
+                'No tickets matched — try rephrasing or a preset.'
+              )}
             </p>
           ) : (
             <ul className="max-h-60 space-y-1 overflow-y-auto">
