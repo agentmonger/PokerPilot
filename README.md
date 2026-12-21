@@ -75,20 +75,33 @@ only *proposes*; deterministic code decides what actually happens.
 ## Prerequisites
 
 1. **An LLM endpoint** — the agent is the facilitator; without one the
-   session cannot run. Options:
-   - **Ollama** (default) — any reachable Ollama works, anywhere.
-     Org already runs one? Point `LLM_OLLAMA_BASE_URL` (or
-     `LLM_BASE_URL`) at it. Nothing to point at? Run Ollama on this
-     host — or any host you like — with either of these, then
-     `ollama pull llama3.1:8b`:
-     - Windows: `winget install Ollama.Ollama`
-     - Linux/macOS: `curl -fsSL https://ollama.com/install.sh | sh`
-     - Any Docker host: `docker run -d -p 11434:11434 -v ollama:/root/.ollama ollama/ollama`
-     A remote box needs `LLM_OLLAMA_BASE_URL=http://<host>:11434`; the
-     compose default already reaches Ollama on this machine.
+   session cannot run. The stack installs none — it connects to whatever
+   you give it. Pick one path:
+
+   **a) Have an LLM API already?** Point the app at it:
+
+   - **Ollama anywhere** — `LLM_OLLAMA_BASE_URL` (or `LLM_BASE_URL`) =
+     its address (org-shared server, another box)
    - **OpenAI-compatible** — `LLM_PROVIDER=openai` + `LLM_BASE_URL` +
      `LLM_API_KEY` (OpenAI, Azure, vLLM, LiteLLM…)
    - **Claude** — `LLM_PROVIDER=anthropic` + `LLM_API_KEY`
+
+   **b) No LLM ready? Ollama local is two quick commands:**
+
+   ```powershell
+   # install — any ONE of:
+   winget install Ollama.Ollama                                   # Windows
+   curl -fsSL https://ollama.com/install.sh | sh                  # Linux / macOS
+   docker run -d -p 11434:11434 -v ollama:/root/.ollama ollama/ollama  # any Docker host
+
+   # pull the model once (~5 GB — the app itself never downloads one)
+   ollama pull llama3.1:8b
+   ```
+
+   Done — that's the whole setup. `docker compose up` finds a
+   host Ollama automatically (`host.docker.internal:11434`), so you
+   never touch `.env`. Ollama on a *different* machine works too —
+   set `LLM_OLLAMA_BASE_URL=http://<host>:11434`.
    >
    > **GPU note (RTX 50-series, Ollama path):** Ollama's GPU discovery
    > can fail on Blackwell cards. If `ollama ps` shows `100% CPU`, copy
@@ -106,12 +119,10 @@ only *proposes*; deterministic code decides what actually happens.
 docker compose up -d --build
 ```
 
-Then open http://localhost:8080. The stack is app-only — it installs
-**no** LLM of its own; the facilitator reaches
-`http://host.docker.internal:11434` by default (an Ollama on this
-machine — see the recipe above if you don't have one). Repoint with
-`LLM_OLLAMA_BASE_URL` (or `LLM_BASE_URL`) to an org Ollama, or set
-`LLM_PROVIDER`/`LLM_API_KEY`/`LLM_MODEL` for a hosted provider. Starts
+Then open http://localhost:8080. App-only stack — it installs **no**
+LLM; it just connects to the endpoint from step 1 (host Ollama is
+found automatically, `.env` edits only needed for remote/hosted
+providers). Starts
 in **DEMO_MODE**: a canned
 backlog (project `DEMO`) with all writes kept in memory, so you can try
 the whole flow — sessions, estimating, Jira writes — with zero
