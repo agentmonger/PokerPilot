@@ -1,5 +1,9 @@
 name = "pokerpilot"
 compatibility_date = "2025-12-15"
 
+routes = [
+  { pattern = "pokerpilot.agentmonger.com", custom_domain = true }
+]
+
 [assets]
 directory = "./site"
