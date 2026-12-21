@@ -64,8 +64,21 @@ def _edge_narrate(caps, wav_dir):
 
     async def go():
         for i, (_, text) in enumerate(caps):
-            await edge_tts.Communicate(text, VOICE).save(
-                str(wav_dir / f"n{i}.mp3"))
+            # the service rate-limits rapid-fire requests (1006) —
+            # space them out and retry each caption before giving up
+            last = None
+            for _ in range(4):
+                try:
+                    await edge_tts.Communicate(text, VOICE).save(
+                        str(wav_dir / f"n{i}.mp3"))
+                    last = None
+                    break
+                except Exception as e:                    # noqa: BLE001
+                    last = e
+                    await asyncio.sleep(2)
+            if last is not None:
+                raise last
+            await asyncio.sleep(0.6)
     asyncio.run(go())
     return [(c[0], wav_dir / f"n{i}.mp3")
             for i, c in enumerate(caps)]
@@ -278,6 +291,8 @@ def main():
     TITLE_DUR = 3.4
     # outro narrated first so the card is sized to fit it
     extra = narrate([
+        (0, "It runs on the LLM you already trust — your own Ollama "
+            "box, an OpenAI-compatible gateway, or Claude."),
         (0, "Demo mode ships a canned backlog — docker compose up, "
             "and your next refinement runs itself."),
     ], take / "wav_outro")
@@ -294,7 +309,7 @@ def main():
     make_card(ff, logo, [
         ("PokerPilot", 44, GREEN, 395),
         ("github.com/agentmonger/PokerPilot", 30, "0xdbe4ee", 458),
-        ("AGPL-3.0  ·  local-first  ·  docker compose up",
+        ("AGPL-3.0  ·  local-first  ·  any LLM — Ollama, OpenAI, Claude",
          24, "0x7d8aa0", 505),
         ("your backlog never leaves your machine",
          22, "0x7d8aa0", 545),

@@ -160,7 +160,8 @@ def run():
     try:
         # ---- title ----
         sm.goto(BASE)
-        beat(sm, "Meet Pilot — an AI facilitator that runs locally on Llama", 3.5)
+        beat(sm, "Meet Pilot — an AI facilitator on the LLM you choose — "
+             "Ollama, OpenAI, or Claude", 4)
 
         # ---- create + join ----
         beat(sm, "Create a session — you're its Scrum Master", 1.5)
@@ -215,7 +216,7 @@ def run():
         with dead():
             sm.locator("text=refining").first.wait_for(timeout=20000)
         pulse_new_chat(sm, n)
-        time.sleep(18)
+        time.sleep(4)
 
         n = chat_len(sm)
         dev.get_by_placeholder(re.compile("Chat as")).fill(
@@ -223,25 +224,25 @@ def run():
             "SSO (Okta)'")
         dev.get_by_placeholder(re.compile("Chat as")).press("Enter")
         pulse_new_chat(sm, n)
-        time.sleep(10)
+        time.sleep(3.5)
         n = chat_len(sm)
         sam.get_by_placeholder(re.compile("Chat as")).fill(
             "how does this work with our existing session handling?")
         sam.get_by_placeholder(re.compile("Chat as")).press("Enter")
         pulse_new_chat(sm, n)
-        time.sleep(8)
+        time.sleep(3.5)
         n = chat_len(sm)
         edge.get_by_placeholder(re.compile("Chat as")).fill(
             "does the login redirect need rate limiting?")
         edge.get_by_placeholder(re.compile("Chat as")).press("Enter")
         pulse_new_chat(sm, n)
-        time.sleep(8)
+        time.sleep(3.5)
         n = chat_len(sm)
         sm.get_by_placeholder(re.compile("Chat as")).fill(
             "does this cover Okta?")
         sm.get_by_placeholder(re.compile("Chat as")).press("Enter")
         pulse_new_chat(sm, n)
-        time.sleep(12)
+        time.sleep(4)
 
         # ---- review captured edits ----
         beat(sm, "Requested ticket edits are captured → one batch review", 2)
@@ -268,7 +269,7 @@ def run():
                     "update the summary to 'Sign in with enterprise "
                     "SSO (Okta)' and add a 'sso' label")
                 sm.get_by_placeholder(re.compile("Chat as")).press("Enter")
-                time.sleep(15)
+                time.sleep(4)
         time.sleep(2)
         sm.get_by_role("button", name="Submit changes").click()
         result = sm.get_by_text(
@@ -308,16 +309,16 @@ def run():
         dev.get_by_placeholder(re.compile("Chat as")).fill(
             "5 — it's a standard Okta integration, nothing exotic")
         dev.get_by_placeholder(re.compile("Chat as")).press("Enter")
-        time.sleep(6)
+        time.sleep(3)
         sam.get_by_placeholder(re.compile("Chat as")).fill(
             "8 — enterprise SSO always has edge cases: IdP config, "
             "JIT provisioning")
         sam.get_by_placeholder(re.compile("Chat as")).press("Enter")
-        time.sleep(6)
+        time.sleep(3)
         edge.get_by_placeholder(re.compile("Chat as")).fill(
             "3 — from QA it's just happy-path login flows to test")
         edge.get_by_placeholder(re.compile("Chat as")).press("Enter")
-        time.sleep(20)  # agent digests the reasoning (LLM turn)
+        time.sleep(3)  # reply itself is dead()-waited in pulse_new_chat
         pulse_new_chat(sm, chat_len(sm) - 1)
 
         beat(sm, "SM asks the agent for a proposal", 2)
@@ -327,17 +328,29 @@ def run():
         # ---- approve ---- (proposal is a multi-call ReAct loop —
         # grows with roster size + discussion history)
         approve = sm.get_by_role("button", name=re.compile(r"Approve \d+ SP"))
+        close_round = sm.get_by_role("button", name="Close round")
+        # a fast model can propose AND commit inside one burst — the
+        # Approve button never mounts, so accept a self-committed round
+        # (Close round button) as a valid outcome too
         with dead():
-            approve.wait_for(timeout=240000)
-        pulse(sm, "[...document.querySelectorAll('div,span,p')].find(el=>!el.childElementCount&&el.textContent.includes('Agent proposes'))")
-        pulse(sm, "[...document.querySelectorAll('button')].find(b=>/Approve [0-9]+ SP/.test(b.textContent))", 2000)
-        beat(sm, "Agent proposed — SM keeps final say", 2.5)
-        approve.click()
-        # the commit is a multi-call agent turn holding the session lock —
-        # end_session would queue behind it, so wait for the round to
-        # close (the Approve button unmounts) before wrapping up
-        with dead():
-            approve.wait_for(state="detached", timeout=120000)
+            for _ in range(300):
+                if approve.is_visible() or close_round.is_visible():
+                    break
+                time.sleep(1)
+        if approve.is_visible():
+            pulse(sm, "[...document.querySelectorAll('div,span,p')].find(el=>!el.childElementCount&&el.textContent.includes('Agent proposes'))")
+            pulse(sm, "[...document.querySelectorAll('button')].find(b=>/Approve [0-9]+ SP/.test(b.textContent))", 2000)
+            beat(sm, "Agent proposed — SM keeps final say", 2.5)
+            approve.click()
+            # the commit is a multi-call agent turn holding the session
+            # lock — end_session would queue behind it, so wait for the
+            # round to close (the Approve button unmounts)
+            with dead():
+                approve.wait_for(state="detached", timeout=120000)
+        else:
+            # self-committed — ring the outcome instead
+            pulse(sm, "[...document.querySelectorAll('h2,div,span')].find(el=>/— committed/.test(el.textContent))", 2000)
+            beat(sm, "Agent proposed and committed the round", 2.5)
         time.sleep(3)
 
         beat(sm, "Committed: points + comment written back to Jira", 3.5)
