@@ -7,8 +7,10 @@ get_votes / get_discussion / add_note / whisper /
 start_discussion / propose / commit_estimate) to fetch data and record
 decisions. Python only provides tools, guards, and transport.
 
-Ollama is a HARD dependency: if the LLM is unreachable, agent_step raises
-and the session does not proceed.
+The LLM is a HARD dependency: if it is unreachable, agent_step raises
+and the session does not proceed. Any LangChain chat model works —
+LLM_PROVIDER picks ollama (default), openai (any OpenAI-compatible
+endpoint), or anthropic.
 
 Graph: agent <-> tools (ToolNode) until the model answers without a tool
 call. Session events arrive as HumanMessages; the agent's final text is
@@ -42,28 +44,77 @@ from app.models import Ticket, TicketChange
 _llm = None
 _last_probe = 0.0
 # when the last probe failed, wait this long before trying again — a
-# down Ollama shouldn't be re-pinged on every single request
+# down LLM shouldn't be re-pinged on every single request
 _PROBE_COOLDOWN = 5.0
+
+_PROVIDER = os.getenv("LLM_PROVIDER", "ollama").lower()
+# generic override — always wins; provider-scoped
+# LLM_<PROVIDER>_BASE_URL supplies the per-provider default (compose
+# sets the ollama service name there); empty hands the adapter its
+# own SDK default (api.openai.com/v1, api.anthropic.com,
+# localhost:11434)
+_BASE_URL = os.getenv("LLM_BASE_URL", "").rstrip("/")
+_PROVIDER_BASE = os.getenv(f"LLM_{_PROVIDER.upper()}_BASE_URL",
+                         "").rstrip("/")
+_API_KEY = os.getenv("LLM_API_KEY") or None
+# same layering as _base(): generic LLM_MODEL wins, then the
+# provider-scoped LLM_<PROVIDER>_MODEL, then the built-in default —
+# which only suits the default provider (the prompts are tuned on it)
+_MODEL = (os.getenv("LLM_MODEL")
+          or os.getenv(f"LLM_{_PROVIDER.upper()}_MODEL")
+          or "llama3.1:8b")
+
+
+def _base() -> str:
+    return _BASE_URL or _PROVIDER_BASE
+
+
+def _adapter(mod: str):
+    """Lazy-import the provider's LangChain adapter — it's an optional
+    install, so a missing one gets a fix-it message."""
+    import importlib
+    try:
+        return importlib.import_module(mod)
+    except ImportError:
+        raise ImportError(
+            f"LLM_PROVIDER={_PROVIDER!r} needs {mod} — "
+            f"pip install {mod} or rebuild with "
+            f"LLM_PROVIDER={_PROVIDER}") from None
+
+
+def _chat_model():
+    kw = {"model": _MODEL, "temperature": 0.3}
+    if _base():
+        kw["base_url"] = _base()
+    if _PROVIDER == "ollama":
+        return _adapter("langchain_ollama").ChatOllama(**kw)
+    if _PROVIDER == "anthropic":
+        return _adapter("langchain_anthropic").ChatAnthropic(
+            api_key=_API_KEY, **kw)
+    if _PROVIDER == "openai":
+        return _adapter("langchain_openai").ChatOpenAI(
+            api_key=_API_KEY, **kw)
+    raise ValueError(
+        f"unknown LLM_PROVIDER {_PROVIDER!r} "
+        f"(ollama | openai | anthropic)")
 
 
 def _get_llm():
-    """Return a ChatOllama client, or None if Ollama is unreachable.
-    A failed probe latches only for _PROBE_COOLDOWN seconds — if Ollama
-    comes up later, the app recovers without a restart."""
+    """Return the configured chat model, or None if unreachable.
+    A failed probe latches only for _PROBE_COOLDOWN seconds — if the
+    LLM comes up later, the app recovers without a restart."""
     global _llm, _last_probe
     if _llm is not None or time.time() - _last_probe < _PROBE_COOLDOWN:
         return _llm
     _last_probe = time.time()
     try:
-        from langchain_ollama import ChatOllama
-
-        base_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
-        model = os.getenv("OLLAMA_MODEL", "llama3.1:8b")
-        candidate = ChatOllama(model=model, base_url=base_url, temperature=0.3)
-        # cheap probe — raises if Ollama is down
+        candidate = _chat_model()
+        # cheap probe — raises if the LLM is down
         candidate.invoke("ping")
         _llm = candidate
-    except Exception:
+    except Exception as e:
+        log.warning("llm probe failed (%s @ %s): %s",
+                    _PROVIDER, _base() or "provider default", e)
         _llm = None
     return _llm
 
@@ -166,7 +217,7 @@ def _agent_node(state: AgentState) -> dict:
     llm = _get_llm()
     if llm is None:
         raise RuntimeError(
-            "Ollama is unreachable — the facilitator agent cannot run."
+            "The LLM is unreachable — the facilitator agent cannot run."
         )
     resp = llm.bind_tools(TOOLS).invoke(
         [SystemMessage(SYSTEM_PROMPT)] + (state.get("messages") or [])
@@ -196,7 +247,7 @@ def agent_step(state: AgentState) -> dict:
     unreachable — the application cannot run without it."""
     if _get_llm() is None:
         raise RuntimeError(
-            "Ollama is unreachable — the facilitator agent cannot run."
+            "The LLM is unreachable — the facilitator agent cannot run."
         )
     return graph.invoke(state)
 

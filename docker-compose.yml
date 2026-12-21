@@ -2,6 +2,13 @@
 # Runs DEMO_MODE=1 by default — canned backlog, no Jira credentials.
 # For real Jira: DEMO_MODE=0 JIRA_DOMAIN=… JIRA_EMAIL=… JIRA_API_TOKEN=… \
 #   JIRA_JQL=… docker compose up
+#
+# LLM: LLM_PROVIDER picks the facilitator's brain — ollama (default),
+# openai (any OpenAI-compatible endpoint), or anthropic. The ollama
+# services below start unconditionally so the default demo keeps its
+# zero-config path — but ollama-init skips the model pull when the
+# provider isn't ollama. Hosted-provider users who want no Ollama
+# binary at all can run `docker compose up backend frontend`.
 # CPU works but the 8B model is slow; give Ollama a GPU if you have one
 # (uncomment the deploy block below on NVIDIA + nvidia-container-toolkit).
 services:
@@ -18,29 +25,47 @@ services:
     #           count: all
     #           capabilities: [gpu]
 
-  # pulls the model once the server is up, then exits
+  # pulls the model once the server is up, then exits — a no-op when
+  # the provider isn't ollama, so hosted users pull nothing
   ollama-init:
     image: ollama/ollama:latest
     depends_on:
       - ollama
     environment:
       OLLAMA_HOST: http://ollama:11434
-      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.1:8b}
+      OLLAMA_MODEL: ${LLM_OLLAMA_MODEL:-${LLM_MODEL:-llama3.1:8b}}
+      LLM_PROVIDER: ${LLM_PROVIDER:-ollama}
     entrypoint: ["sh", "-c"]
     command:
-      # $$OLLAMA_MODEL escapes compose's parse-time interpolation — the
+      # $$VAR escapes compose's parse-time interpolation — the
       # CONTAINER's env expands it (a bare $ resolves to "" on hosts
       # without the var set and the pull fails with "invalid model name")
-      - "until ollama list >/dev/null 2>&1; do sleep 2; done; ollama pull \"$$OLLAMA_MODEL\""
+      - "[ \"$$LLM_PROVIDER\" != \"ollama\" ] && { echo \"provider=$$LLM_PROVIDER — skipping model pull\"; exit 0; }; until ollama list >/dev/null 2>&1; do sleep 2; done; ollama pull \"$$OLLAMA_MODEL\""
     restart: "no"
 
   backend:
-    build: ./backend
+    build:
+      context: ./backend
+      args:
+        # which provider adapter lands in the image — defaults to the
+        # runtime provider; LLM_PROVIDERS=all bakes in every adapter
+        LLM_PROVIDERS: ${LLM_PROVIDERS:-${LLM_PROVIDER:-ollama}}
     environment:
       SERVER_PORT: "8001"
       CORS_ORIGINS: http://localhost:8080,http://127.0.0.1:8080
-      OLLAMA_BASE_URL: http://ollama:11434
-      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.1:8b}
+      LLM_PROVIDER: ${LLM_PROVIDER:-ollama}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      # provider-scoped overrides — only read when that provider is
+      # active, so they can't leak into another provider's config.
+      # ollama's default is the in-stack service name.
+      LLM_OLLAMA_BASE_URL: ${LLM_OLLAMA_BASE_URL:-http://ollama:11434}
+      LLM_OPENAI_BASE_URL: ${LLM_OPENAI_BASE_URL:-}
+      LLM_ANTHROPIC_BASE_URL: ${LLM_ANTHROPIC_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-llama3.1:8b}
+      LLM_OLLAMA_MODEL: ${LLM_OLLAMA_MODEL:-}
+      LLM_OPENAI_MODEL: ${LLM_OPENAI_MODEL:-}
+      LLM_ANTHROPIC_MODEL: ${LLM_ANTHROPIC_MODEL:-}
       DEMO_MODE: ${DEMO_MODE:-1}
       JIRA_DOMAIN: ${JIRA_DOMAIN:-}
       JIRA_EMAIL: ${JIRA_EMAIL:-}
@@ -53,7 +78,10 @@ services:
       FORWARDED_ALLOW_IPS: "*"
     depends_on:
       ollama-init:
+        # the ollama services only exist under the "ollama" profile —
+        # required:false lets the backend start for hosted providers
         condition: service_completed_successfully
+        required: false
     restart: unless-stopped
 
   frontend:

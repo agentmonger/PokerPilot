@@ -1,6 +1,6 @@
 """Edge suite — the HTTP surface: health, session creation, ticket
 fetch, plus the WebSocket entry path (unknown session, bad JSON,
-unknown actions). Runs against DemoStore — no Jira, no Ollama."""
+unknown actions). Runs against DemoStore — no Jira, no LLM."""
 import os
 
 import pytest

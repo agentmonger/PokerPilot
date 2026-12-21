@@ -1,6 +1,6 @@
 """Shared fakes + helpers for the PokerPilot ws test suite.
 
-Runs without Ollama, Jira or a browser: agent_step is stubbed to return
+Runs without an LLM, Jira or a browser: agent_step is stubbed to return
 a canned "ok" result, sockets are FakeWS objects that record pushes,
 and the Jira store is an in-memory dict. Test the protocol, not the IO.
 """

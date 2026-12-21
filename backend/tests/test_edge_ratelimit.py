@@ -2,7 +2,7 @@
 per-socket throttles. Limits are env-tuned; these tests set tight
 values and restore the suite-wide disabled defaults afterwards.
 
-Runs against DemoStore — no Jira, no Ollama."""
+Runs against DemoStore — no Jira, no LLM."""
 import os
 
 import pytest

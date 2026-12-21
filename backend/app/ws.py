@@ -1160,7 +1160,7 @@ class Meeting:
 
                 try:
                     # LLM translate is blocking — thread it, serialized
-                    # with every other model call so Ollama stays
+                    # with every other model call so the LLM stays
                     # single-file. validate= gives the model one
                     # self-correction on bad JQL
                     async with self._agent_lock:
