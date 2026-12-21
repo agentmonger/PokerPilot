@@ -4,45 +4,12 @@
 #   JIRA_JQL=… docker compose up
 #
 # LLM: LLM_PROVIDER picks the facilitator's brain — ollama (default),
-# openai (any OpenAI-compatible endpoint), or anthropic. The ollama
-# services below start unconditionally so the default demo keeps its
-# zero-config path — but ollama-init skips the model pull when the
-# provider isn't ollama. Hosted-provider users who want no Ollama
-# binary at all can run `docker compose up backend frontend`.
-# CPU works but the 8B model is slow; give Ollama a GPU if you have one
-# (uncomment the deploy block below on NVIDIA + nvidia-container-toolkit).
+# openai (any OpenAI-compatible endpoint), or anthropic. The app reaches
+# an LLM endpoint over HTTP; by default it looks for Ollama on the host
+# (install + `ollama pull` once, or point LLM_BASE_URL/LLM_OLLAMA_BASE_URL
+# at an org-shared Ollama server). No Ollama on the host? Add the bundled
+# stack with: docker compose -f docker-compose.yml -f docker-compose.local-llm.yml up
 services:
-  ollama:
-    image: ollama/ollama:latest
-    volumes:
-      - ollama-models:/root/.ollama
-    restart: unless-stopped
-    # deploy:
-    #   resources:
-    #     reservations:
-    #       devices:
-    #         - driver: nvidia
-    #           count: all
-    #           capabilities: [gpu]
-
-  # pulls the model once the server is up, then exits — a no-op when
-  # the provider isn't ollama, so hosted users pull nothing
-  ollama-init:
-    image: ollama/ollama:latest
-    depends_on:
-      - ollama
-    environment:
-      OLLAMA_HOST: http://ollama:11434
-      OLLAMA_MODEL: ${LLM_OLLAMA_MODEL:-${LLM_MODEL:-llama3.1:8b}}
-      LLM_PROVIDER: ${LLM_PROVIDER:-ollama}
-    entrypoint: ["sh", "-c"]
-    command:
-      # $$VAR escapes compose's parse-time interpolation — the
-      # CONTAINER's env expands it (a bare $ resolves to "" on hosts
-      # without the var set and the pull fails with "invalid model name")
-      - "[ \"$$LLM_PROVIDER\" != \"ollama\" ] && { echo \"provider=$$LLM_PROVIDER — skipping model pull\"; exit 0; }; until ollama list >/dev/null 2>&1; do sleep 2; done; ollama pull \"$$OLLAMA_MODEL\""
-    restart: "no"
-
   backend:
     build:
       context: ./backend
@@ -57,8 +24,10 @@ services:
       LLM_BASE_URL: ${LLM_BASE_URL:-}
       # provider-scoped overrides — only read when that provider is
       # active, so they can't leak into another provider's config.
-      # ollama's default is the in-stack service name.
-      LLM_OLLAMA_BASE_URL: ${LLM_OLLAMA_BASE_URL:-http://ollama:11434}
+      # ollama's default is the host's Ollama; the local-llm overlay
+      # repoints this at the in-stack service. Set LLM_OLLAMA_BASE_URL
+      # (or LLM_BASE_URL) to an org-shared Ollama to use it instead.
+      LLM_OLLAMA_BASE_URL: ${LLM_OLLAMA_BASE_URL:-http://host.docker.internal:11434}
       LLM_OPENAI_BASE_URL: ${LLM_OPENAI_BASE_URL:-}
       LLM_ANTHROPIC_BASE_URL: ${LLM_ANTHROPIC_BASE_URL:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
@@ -70,18 +39,47 @@ services:
       JIRA_DOMAIN: ${JIRA_DOMAIN:-}
       JIRA_EMAIL: ${JIRA_EMAIL:-}
       JIRA_API_TOKEN: ${JIRA_API_TOKEN:-}
-      # empty falls back to the client's default ("ORDER BY created DESC")
-      JIRA_JQL: ${JIRA_JQL:-}
+      # compose carries the code defaults below (a `${VAR:-}` empty
+      # injection would defeat os.getenv's own fallback — and for
+      # JIRA_COMMENT_LIMIT/PERSIST_DIR/WHISPER_* an empty string is
+      # actively wrong, not neutral)
+      JIRA_JQL: ${JIRA_JQL:-ORDER BY created DESC}
+      JIRA_STORY_POINTS_FIELD: ${JIRA_STORY_POINTS_FIELD:-}
+      JIRA_COMMENT_LIMIT: ${JIRA_COMMENT_LIMIT:-280}
+      # ── tuning knobs (see backend/.env.example for what each does) ──
+      AGENT_HISTORY_TURNS: ${AGENT_HISTORY_TURNS:-8}
+      CHAT_DEBOUNCE_SEC: ${CHAT_DEBOUNCE_SEC:-2.0}
+      IDLE_REVIEW_SEC: ${IDLE_REVIEW_SEC:-45}
+      WHISPER_MODEL: ${WHISPER_MODEL:-base}
+      WHISPER_DEVICE: ${WHISPER_DEVICE:-cpu}
+      # rate limits — per-IP REST + per-socket WS buckets + global ceilings
+      RATE_SESSIONS_RPM: ${RATE_SESSIONS_RPM:-20}
+      RATE_SESSIONS_BURST: ${RATE_SESSIONS_BURST:-10}
+      RATE_TICKETS_RPM: ${RATE_TICKETS_RPM:-120}
+      RATE_TICKETS_BURST: ${RATE_TICKETS_BURST:-30}
+      RATE_TRANSCRIBE_RPM: ${RATE_TRANSCRIBE_RPM:-60}
+      RATE_TRANSCRIBE_BURST: ${RATE_TRANSCRIBE_BURST:-20}
+      RATE_WS_MSG_RPM: ${RATE_WS_MSG_RPM:-240}
+      RATE_WS_MSG_BURST: ${RATE_WS_MSG_BURST:-60}
+      RATE_WS_EXPENSIVE_RPM: ${RATE_WS_EXPENSIVE_RPM:-40}
+      RATE_WS_EXPENSIVE_BURST: ${RATE_WS_EXPENSIVE_BURST:-10}
+      MAX_ROOMS: ${MAX_ROOMS:-200}
+      MAX_TOTAL_SOCKETS: ${MAX_TOTAL_SOCKETS:-1000}
+      ROOM_TTL_HOURS: ${ROOM_TTL_HOURS:-24}
+      # session snapshots land under the volume below; PERSIST_DIR=""
+      # means DISABLED in code, so the default must be the real path
+      PERSIST_DIR: ${PERSIST_DIR:-/app/data/rooms}
       # trust X-Forwarded-For from the nginx edge so the in-app rate
       # limiter keys on real client IPs (backend's port is unpublished —
       # only the proxy can reach it, so spoofing isn't reachable)
-      FORWARDED_ALLOW_IPS: "*"
-    depends_on:
-      ollama-init:
-        # the ollama services only exist under the "ollama" profile —
-        # required:false lets the backend start for hosted providers
-        condition: service_completed_successfully
-        required: false
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-*}
+    extra_hosts:
+      # resolves to the host machine even without Docker Desktop
+      - "host.docker.internal:host-gateway"
+    volumes:
+      # room snapshots must outlive the container — without this,
+      # `compose down`/recreate wipes every live session
+      - pokerpilot-data:/app/data
     restart: unless-stopped
 
   frontend:
@@ -93,4 +91,4 @@ services:
     restart: unless-stopped
 
 volumes:
-  ollama-models:
+  pokerpilot-data:

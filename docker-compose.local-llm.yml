@@ -1,0 +1,54 @@
+# Optional overlay — run a bundled Ollama INSIDE the stack so the demo
+# needs zero prerequisites (no host install, no org server):
+#
+#   docker compose -f docker-compose.yml -f docker-compose.local-llm.yml up -d --build
+#
+# Repoints the backend at the in-stack service, pulls the model once,
+# and gates the backend on it. Only relevant when LLM_PROVIDER=ollama —
+# ollama-init still exits instantly for hosted providers.
+#
+# CPU works but the 8B model is slow; give Ollama a GPU if you have one
+# (uncomment the deploy block below on NVIDIA + nvidia-container-toolkit).
+services:
+  ollama:
+    image: ollama/ollama:latest
+    volumes:
+      - ollama-models:/root/.ollama
+    restart: unless-stopped
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+
+  # pulls the model once the server is up, then exits — a no-op when
+  # the provider isn't ollama, so hosted users pull nothing
+  ollama-init:
+    image: ollama/ollama:latest
+    depends_on:
+      - ollama
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      OLLAMA_MODEL: ${LLM_OLLAMA_MODEL:-${LLM_MODEL:-llama3.1:8b}}
+      LLM_PROVIDER: ${LLM_PROVIDER:-ollama}
+    entrypoint: ["sh", "-c"]
+    command:
+      # $$VAR escapes compose's parse-time interpolation — the
+      # CONTAINER's env expands it (a bare $ resolves to "" on hosts
+      # without the var set and the pull fails with "invalid model name")
+      - "[ \"$$LLM_PROVIDER\" != \"ollama\" ] && { echo \"provider=$$LLM_PROVIDER — skipping model pull\"; exit 0; }; until ollama list >/dev/null 2>&1; do sleep 2; done; ollama pull \"$$OLLAMA_MODEL\""
+    restart: "no"
+
+  backend:
+    environment:
+      # in-stack service name beats the host default — an explicit
+      # LLM_OLLAMA_BASE_URL/LLM_BASE_URL in .env still wins
+      LLM_OLLAMA_BASE_URL: ${LLM_OLLAMA_BASE_URL:-http://ollama:11434}
+    depends_on:
+      ollama-init:
+        condition: service_completed_successfully
+
+volumes:
+  ollama-models:
