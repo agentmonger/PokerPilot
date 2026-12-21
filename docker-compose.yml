@@ -4,11 +4,11 @@
 #   JIRA_JQL=… docker compose up
 #
 # LLM: LLM_PROVIDER picks the facilitator's brain — ollama (default),
-# openai (any OpenAI-compatible endpoint), or anthropic. The app reaches
-# an LLM endpoint over HTTP; by default it looks for Ollama on the host
-# (install + `ollama pull` once, or point LLM_BASE_URL/LLM_OLLAMA_BASE_URL
-# at an org-shared Ollama server). No Ollama on the host? Add the bundled
-# stack with: docker compose -f docker-compose.yml -f docker-compose.local-llm.yml up
+# openai (any OpenAI-compatible endpoint), or anthropic. The app only
+# consumes an endpoint over HTTP: by default it looks for Ollama on the
+# host; repoint with LLM_BASE_URL/LLM_OLLAMA_BASE_URL (e.g. an org-shared
+# server). No LLM yet? The README has a recipe for running one on any
+# host — nothing LLM-related is installed by this stack.
 services:
   backend:
     build:
@@ -24,9 +24,9 @@ services:
       LLM_BASE_URL: ${LLM_BASE_URL:-}
       # provider-scoped overrides — only read when that provider is
       # active, so they can't leak into another provider's config.
-      # ollama's default is the host's Ollama; the local-llm overlay
-      # repoints this at the in-stack service. Set LLM_OLLAMA_BASE_URL
-      # (or LLM_BASE_URL) to an org-shared Ollama to use it instead.
+      # ollama's default reaches Ollama running on this host. Set
+      # LLM_OLLAMA_BASE_URL (or LLM_BASE_URL) to any remote/org-shared
+      # Ollama to use it instead.
       LLM_OLLAMA_BASE_URL: ${LLM_OLLAMA_BASE_URL:-http://host.docker.internal:11434}
       LLM_OPENAI_BASE_URL: ${LLM_OPENAI_BASE_URL:-}
       LLM_ANTHROPIC_BASE_URL: ${LLM_ANTHROPIC_BASE_URL:-}

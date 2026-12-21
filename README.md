@@ -30,8 +30,8 @@ search to an approved estimate written back to Jira.*
   revealed (no anchoring), and ticket edits requested in chat get
   captured, reviewed in one batch, and written back to Jira
 - **One command to try it** — `docker compose up` starts demo mode with
-  a canned backlog; no Jira credentials needed (bundled Ollama available
-  via the `docker-compose.local-llm.yml` overlay — see below)
+  a canned backlog; no Jira credentials needed (just an LLM endpoint —
+  see the recipe below)
 
 ## Features
 
@@ -44,8 +44,8 @@ search to an approved estimate written back to Jira.*
 - Natural-language backlog search ("ask AI") or raw JQL — both work
 - Private 1:1 channel with the facilitator (`/pm …` or the private tick)
 - Voice input via faster-whisper (optional)
-- `DEMO_MODE` canned store + optional bundled-Ollama compose overlay
-  for zero-setup trials and safe demo recordings
+- `DEMO_MODE` canned store + app-only docker compose stack for
+  zero-setup trials and safe demo recordings
 
 ## Architecture
 
@@ -76,11 +76,16 @@ only *proposes*; deterministic code decides what actually happens.
 
 1. **An LLM endpoint** — the agent is the facilitator; without one the
    session cannot run. Options:
-   - **Ollama** (default) — any reachable Ollama works:
-     `winget install Ollama.Ollama` + `ollama pull llama3.1:8b` on the
-     host, an org-shared server via `LLM_OLLAMA_BASE_URL`, or the
-     `docker-compose.local-llm.yml` overlay which runs + pulls the
-     model inside the stack for you
+   - **Ollama** (default) — any reachable Ollama works, anywhere.
+     Org already runs one? Point `LLM_OLLAMA_BASE_URL` (or
+     `LLM_BASE_URL`) at it. Nothing to point at? Run Ollama on this
+     host — or any host you like — with either of these, then
+     `ollama pull llama3.1:8b`:
+     - Windows: `winget install Ollama.Ollama`
+     - Linux/macOS: `curl -fsSL https://ollama.com/install.sh | sh`
+     - Any Docker host: `docker run -d -p 11434:11434 -v ollama:/root/.ollama ollama/ollama`
+     A remote box needs `LLM_OLLAMA_BASE_URL=http://<host>:11434`; the
+     compose default already reaches Ollama on this machine.
    - **OpenAI-compatible** — `LLM_PROVIDER=openai` + `LLM_BASE_URL` +
      `LLM_API_KEY` (OpenAI, Azure, vLLM, LiteLLM…)
    - **Claude** — `LLM_PROVIDER=anthropic` + `LLM_API_KEY`
@@ -98,20 +103,16 @@ only *proposes*; deterministic code decides what actually happens.
 ### Docker — one command, no Jira needed
 
 ```powershell
-# pick ONE: bundled Ollama (zero prerequisites, pulls ~5 GB on first
-# run — grab a coffee)…
-docker compose -f docker-compose.yml -f docker-compose.local-llm.yml up -d --build
-
-# …or just the app, using an LLM endpoint you already have
-# (host Ollama, an org-shared Ollama, or a hosted provider)
 docker compose up -d --build
 ```
 
-Then open http://localhost:8080. `docker compose up` alone starts only
-the app — the facilitator reaches `http://host.docker.internal:11434`
-by default; repoint with `LLM_OLLAMA_BASE_URL` (or `LLM_BASE_URL`) to
-an org Ollama, or set `LLM_PROVIDER`/`LLM_API_KEY`/`LLM_MODEL` for a
-hosted provider. Starts in **DEMO_MODE**: a canned
+Then open http://localhost:8080. The stack is app-only — it installs
+**no** LLM of its own; the facilitator reaches
+`http://host.docker.internal:11434` by default (an Ollama on this
+machine — see the recipe above if you don't have one). Repoint with
+`LLM_OLLAMA_BASE_URL` (or `LLM_BASE_URL`) to an org Ollama, or set
+`LLM_PROVIDER`/`LLM_API_KEY`/`LLM_MODEL` for a hosted provider. Starts
+in **DEMO_MODE**: a canned
 backlog (project `DEMO`) with all writes kept in memory, so you can try
 the whole flow — sessions, estimating, Jira writes — with zero
 credentials. To run against real Jira instead:
@@ -121,8 +122,8 @@ DEMO_MODE=0 JIRA_DOMAIN=you.atlassian.net JIRA_EMAIL=you@co.com `
   JIRA_API_TOKEN=… JIRA_JQL="project = SCRUM" docker compose up
 ```
 
-CPU works but the default 8B model is slow — a GPU helps a lot
-(uncomment the `deploy` block in `docker-compose.local-llm.yml` on NVIDIA).
+CPU works but the default 8B model is slow — a GPU on the Ollama host
+helps a lot (see the RTX-50 note above).
 
 ### Exposing it to the network
 

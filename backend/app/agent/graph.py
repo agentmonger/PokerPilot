@@ -50,8 +50,8 @@ _PROBE_COOLDOWN = 5.0
 _PROVIDER = os.getenv("LLM_PROVIDER", "ollama").lower()
 # generic override — always wins; provider-scoped
 # LLM_<PROVIDER>_BASE_URL supplies the per-provider default (compose
-# points it at host.docker.internal, or the ollama service under the
-# local-llm overlay); empty hands the adapter its own SDK default
+# points it at host.docker.internal — Ollama running on this machine);
+# empty hands the adapter its own SDK default
 # (api.openai.com/v1, api.anthropic.com, localhost:11434)
 _BASE_URL = os.getenv("LLM_BASE_URL", "").rstrip("/")
 _PROVIDER_BASE = os.getenv(f"LLM_{_PROVIDER.upper()}_BASE_URL",
