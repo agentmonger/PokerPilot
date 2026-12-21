@@ -19,7 +19,7 @@ npm install
 npm run dev                     # http://localhost:5173
 ```
 
-Ollama (`ollama serve`, model `llama3.1:8b`) must be running for the agent —
+An LLM must be reachable for the agent — Ollama by default (`ollama serve`, model `llama3.1:8b`), or any OpenAI-compatible/Anthropic endpoint via `LLM_*` —
 there is no offline fallback in app mode.
 
 ## Before you open a PR
@@ -39,7 +39,7 @@ cd frontend && npx tsc --noEmit             # typecheck
 ## Reporting bugs & requesting features
 
 - **Bugs**: open an issue with repro steps, expected vs actual behavior, and
-  your environment (OS, Python/Node versions, Ollama model).
+  your environment (OS, Python/Node versions, LLM provider/model).
 - **Features**: open an issue or GitHub Discussion first so we can agree on
   direction before you write code.
 - **Security**: do NOT open a public issue — see `SECURITY.md`.

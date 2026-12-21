@@ -1,7 +1,8 @@
 # PokerPilot
 
-**An AI facilitator that runs your planning poker — powered by a local
-Llama model, with no sprint data ever leaving your machine.**
+**An AI facilitator that runs your planning poker — on the LLM you
+choose: fully local (Ollama), your OpenAI-compatible gateway, or
+Claude.**
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 [![CI](https://github.com/agentmonger/PokerPilot/actions/workflows/ci.yml/badge.svg)](https://github.com/agentmonger/PokerPilot/actions/workflows/ci.yml)
@@ -15,20 +16,22 @@ field edits are written back to Jira.
 
 ![PokerPilot demo — search backlog, discuss, review edits, vote, agent proposes, commit](.github/demo.gif)
 
-*Demo mode — a local Llama 3.1 agent facilitates the whole round, from
-backlog search to an approved estimate written back to Jira.*
+*Demo mode — the agent facilitates the whole round, from backlog
+search to an approved estimate written back to Jira.*
 
 ## Why
 
-- **Local-first privacy** — Ollama + Llama 3.1 run on your hardware; your
-  backlog and discussion never go to a third-party AI API
+- **Your LLM, your call** — run fully local on Ollama (nothing leaves
+  your machine), or point it at an OpenAI-compatible endpoint or Claude;
+  either way the model is one configurable seam
 - **A facilitator, not a scorecard** — a ReAct agent with tools drives
   the session instead of a fixed script
 - **Refine while you estimate** — discussion happens *before* cards are
   revealed (no anchoring), and ticket edits requested in chat get
   captured, reviewed in one batch, and written back to Jira
 - **One command to try it** — `docker compose up` starts demo mode with
-  a canned backlog; no Jira credentials needed
+  a canned backlog; no Jira credentials needed (just an LLM endpoint —
+  see the recipe below)
 
 ## Features
 
@@ -41,8 +44,8 @@ backlog search to an approved estimate written back to Jira.*
 - Natural-language backlog search ("ask AI") or raw JQL — both work
 - Private 1:1 channel with the facilitator (`/pm …` or the private tick)
 - Voice input via faster-whisper (optional)
-- `DEMO_MODE` canned store + full docker-compose stack for zero-setup
-  trials and safe demo recordings
+- `DEMO_MODE` canned store + app-only docker compose stack for
+  zero-setup trials and safe demo recordings
 
 ## Architecture
 
@@ -51,7 +54,7 @@ flowchart LR
     UI["React + Vite + Tailwind<br/>(browser)"]
     API["FastAPI<br/>REST + WebSocket"]
     AGENT["ReAct agent loop<br/>LangGraph + tools.py"]
-    LLM["Ollama<br/>Llama 3.1"]
+    LLM["Your LLM<br/>Ollama · OpenAI-compatible · Claude"]
     STORE{"JiraClient<br/>protocol"}
     JIRA[("Jira Cloud")]
     DEMO[("DemoStore<br/>canned DEMO-* tickets")]
@@ -71,19 +74,40 @@ only *proposes*; deterministic code decides what actually happens.
 
 ## Prerequisites
 
-1. **Ollama** — install, then pull the model (the Docker stack does this
-   for you):
+1. **An LLM endpoint** — the agent is the facilitator; without one the
+   session cannot run. The stack installs none — it connects to whatever
+   you give it. Pick one path:
+
+   **a) Have an LLM API already?** Point the app at it:
+
+   - **Ollama anywhere** — `LLM_OLLAMA_BASE_URL` (or `LLM_BASE_URL`) =
+     its address (org-shared server, another box)
+   - **OpenAI-compatible** — `LLM_PROVIDER=openai` + `LLM_BASE_URL` +
+     `LLM_API_KEY` (OpenAI, Azure, vLLM, LiteLLM…)
+   - **Claude** — `LLM_PROVIDER=anthropic` + `LLM_API_KEY`
+
+   **b) No LLM ready? Ollama local is two quick commands:**
+
    ```powershell
-   winget install Ollama.Ollama
+   # install — any ONE of:
+   winget install Ollama.Ollama                                   # Windows
+   curl -fsSL https://ollama.com/install.sh | sh                  # Linux / macOS
+   docker run -d -p 11434:11434 -v ollama:/root/.ollama ollama/ollama  # any Docker host
+
+   # pull the model once (~5 GB — the app itself never downloads one)
    ollama pull llama3.1:8b
    ```
-   > **Ollama is required** — the agent is the facilitator; without it the
-   > session cannot run.
+
+   Done — that's the whole setup. `docker compose up` finds a
+   host Ollama automatically (`host.docker.internal:11434`), so you
+   never touch `.env`. Ollama on a *different* machine works too —
+   set `LLM_OLLAMA_BASE_URL=http://<host>:11434`.
    >
-   > **GPU note (RTX 50-series):** Ollama's GPU discovery can fail on
-   > Blackwell cards. If `ollama ps` shows `100% CPU`, copy the DLLs from
-   > `%LOCALAPPDATA%\Programs\Ollama\lib\ollama\cuda_v13\` into
-   > `%LOCALAPPDATA%\Programs\Ollama\lib\ollama\` and restart Ollama.
+   > **GPU note (RTX 50-series, Ollama path):** Ollama's GPU discovery
+   > can fail on Blackwell cards. If `ollama ps` shows `100% CPU`, copy
+   > the DLLs from `%LOCALAPPDATA%\Programs\Ollama\lib\ollama\cuda_v13\`
+   > into `%LOCALAPPDATA%\Programs\Ollama\lib\ollama\` and restart
+   > Ollama.
 
 2. **Python 3.11+** and **Node 18+** (local dev only — Docker needs neither)
 
@@ -92,11 +116,14 @@ only *proposes*; deterministic code decides what actually happens.
 ### Docker — one command, no Jira needed
 
 ```powershell
-docker compose up
+docker compose up -d --build
 ```
 
-Then open http://localhost:8080. The stack pulls the Ollama model on
-first run (~5 GB — grab a coffee) and starts in **DEMO_MODE**: a canned
+Then open http://localhost:8080. App-only stack — it installs **no**
+LLM; it just connects to the endpoint from step 1 (host Ollama is
+found automatically, `.env` edits only needed for remote/hosted
+providers). Starts
+in **DEMO_MODE**: a canned
 backlog (project `DEMO`) with all writes kept in memory, so you can try
 the whole flow — sessions, estimating, Jira writes — with zero
 credentials. To run against real Jira instead:
@@ -106,8 +133,8 @@ DEMO_MODE=0 JIRA_DOMAIN=you.atlassian.net JIRA_EMAIL=you@co.com `
   JIRA_API_TOKEN=… JIRA_JQL="project = SCRUM" docker compose up
 ```
 
-CPU works but the default 8B model is slow — a GPU helps a lot
-(uncomment the `deploy` block in `docker-compose.yml` on NVIDIA).
+CPU works but the default 8B model is slow — a GPU on the Ollama host
+helps a lot (see the RTX-50 note above).
 
 ### Exposing it to the network
 
@@ -143,14 +170,17 @@ Needs the prerequisites above, plus Jira credentials (or
 `DEMO_MODE=1` in `backend/.env`).
 
 ```powershell
-# 1. Ollama — usually already running in the tray after install.
+# 1. LLM — for the default Ollama provider, it's usually already
+#    running in the tray after install.
 #    Check with: curl http://localhost:11434
 #    If it isn't running, start it:
 ollama serve
+#    (or set LLM_PROVIDER/LLM_BASE_URL/LLM_API_KEY for a hosted one —
+#    no local server needed)
 
 # 2. Backend (from backend/) — reads backend/.env
 cd backend
-pip install -r requirements.txt     # first time only
+pip install -r requirements.txt langchain-ollama   # first time only — or langchain-openai / langchain-anthropic to match your provider
 copy .env.example .env              # first time only, then edit
 python -m uvicorn app.main:app --reload --port 8001
 

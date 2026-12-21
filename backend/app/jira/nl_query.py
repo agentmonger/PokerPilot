@@ -4,7 +4,7 @@
 
 Deliberately NOT an agent: no ReAct loop, no tools, no state — a single
 prompt-in/JQL-out translation, same pattern as voice.py's transcriber.
-Reuses the shared ChatOllama client from agent.graph.
+Reuses the shared chat-model client from agent.graph.
 
 Successful translations are cached by normalized text + a context
 fingerprint (project + status names): repeated asks cost zero model
@@ -201,7 +201,7 @@ def _translate_one(
     llm = _get_llm()
     if llm is None:
         raise RuntimeError(
-            "Ollama is unreachable — cannot translate the query."
+            "The LLM is unreachable — cannot translate the query."
         )
     project = _project_key()
     scope_rule = (
