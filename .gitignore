@@ -59,3 +59,6 @@ demo-take/
 
 # local compose overrides (e.g. host-Ollama overrides for dev/demo)
 docker-compose.override.yml
+
+# wrangler local account cache
+.wrangler/

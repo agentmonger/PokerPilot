@@ -41,6 +41,7 @@ CAPTION_JS = """(text) => {
 
 
 def cap(page, text):
+    CAPTIONS.append([round(time.monotonic() - T0, 2), text])
     page.evaluate(CAPTION_JS, text)
 
 
@@ -49,26 +50,45 @@ def beat(page, text, secs=2.5):
     time.sleep(secs)
 
 
-# ---- attention pulses ---- amber ring overlay drawn over an element's
-# bounding rect. It lives on document.body (not as a class on the
-# element) so React re-renders can't wipe it mid-pulse. Cosmetic cue —
-# pulse() swallows failures so a missed selector never kills a take.
-FOCUS_JS = """(el, ms) => {
-  const r = el.getBoundingClientRect();
-  if (!r.width && !r.height) return;
+# ---- attention pulses ---- amber ring overlay. The finder is a JS
+# expression RE-EVALUATED every frame — React re-renders replace
+# elements mid-pulse, so a captured handle can strand the ring on
+# blank space; re-querying keeps it pinned. Cosmetic cue — pulse()
+# swallows failures so a missed probe never kills a take.
+FOCUS_JS = """([probe, ms]) => {
   const ring = document.createElement('div');
-  ring.style.cssText = `position:fixed;left:${r.left - 5}px;top:${r.top - 5}px;`
-    + `width:${r.width + 10}px;height:${r.height + 10}px;z-index:99998;`
-    + 'pointer-events:none;border-radius:12px;'
+  ring.style.cssText = 'position:fixed;z-index:99998;pointer-events:none;'
+    + 'border-radius:12px;'
     + 'box-shadow:0 0 0 3px rgba(251,191,36,.95),0 0 22px rgba(251,191,36,.5);'
     + 'opacity:0;transition:opacity .2s ease-out';
   document.body.appendChild(ring);
+  const find = new Function('return (' + probe + ')');
+  let alive = true;
+  const place = () => {
+    if (!alive) return;
+    let el = null;
+    try { el = find(); } catch (e) {}
+    if (el) {
+      const r = el.getBoundingClientRect();
+      if (r.width || r.height) {
+        ring.style.left = (r.left - 5) + 'px';
+        ring.style.top = (r.top - 5) + 'px';
+        ring.style.width = (r.width + 10) + 'px';
+        ring.style.height = (r.height + 10) + 'px';
+      }
+    }
+    requestAnimationFrame(place);
+  };
+  requestAnimationFrame(place);
   requestAnimationFrame(() => { ring.style.opacity = '1'; });
   setTimeout(() => {
+    alive = false;
     ring.style.opacity = '0';
     setTimeout(() => ring.remove(), 250);
   }, ms);
 }"""
+
+CAPTIONS = []          # [video_seconds, text] — narration track source
 
 CHATLOG = 'div.flex-1.space-y-3.overflow-y-auto'
 
@@ -87,9 +107,11 @@ def dead():
     CUTS.append([round(t0, 2), round(time.monotonic() - T0, 2)])
 
 
-def pulse(loc, ms=1600):
+def pulse(page, probe, ms=1600):
+    """probe = a JS expression evaluated every frame that returns the
+    element to ring (or null)."""
     try:
-        loc.first.evaluate(FOCUS_JS, ms)
+        page.evaluate(FOCUS_JS, [probe, ms])
     except Exception:
         pass
 
@@ -114,7 +136,7 @@ def pulse_new_chat(page, before, timeout=40000):
         time.sleep(0.4)  # let the bubble scroll/settle first
     except Exception:
         pass
-    pulse(page.locator(CHATLOG + ' > *').last)
+    pulse(page, "[...document.querySelectorAll('div.flex-1.space-y-3.overflow-y-auto > *')].pop()")
 
 
 def run():
@@ -163,7 +185,7 @@ def run():
             toast = sm.locator('div.fixed.bottom-6')
             try:
                 toast.wait_for(timeout=5000)
-                pulse(toast, 1400)
+                pulse(sm, "document.querySelector('div.fixed.bottom-6')", 1400)
             except Exception:
                 pass
             time.sleep(1.5)
@@ -174,7 +196,7 @@ def run():
         box.fill('status = "Refinement"')
         box.press("Enter")
         sm.get_by_text("DEMO-1").first.wait_for(timeout=20000)
-        pulse(sm.get_by_text("DEMO-1").first)
+        pulse(sm, "[...document.querySelectorAll('li')].find(li=>li.textContent.includes('DEMO-1'))")
         time.sleep(1)
 
         # search hits stage privately for the SM — "+ Add" promotes one
@@ -253,7 +275,7 @@ def run():
             re.compile("Updated|Could not write|Rejected"))
         with dead():
             result.wait_for(timeout=90000)
-        pulse(result)
+        pulse(sm, "[...document.querySelectorAll('div.fixed.inset-0 *')].find(el=>!el.childElementCount&&/Updated|Could not write|Rejected/.test(el.textContent))")
         time.sleep(4)
         # the result renders inside the modal — close it to reach the
         # round controls again
@@ -275,9 +297,9 @@ def run():
             get_prop.wait_for(timeout=120000)
         # votes are unveiled by now — ring the results card, then the
         # button the SM is about to press
-        pulse(sm.locator('div:has(> p:text-is("Votes"))'), 2200)
+        pulse(sm, "[...document.querySelectorAll('p')].find(p=>p.textContent.trim()==='Votes')?.parentElement", 2200)
         time.sleep(1)
-        pulse(get_prop)
+        pulse(sm, "[...document.querySelectorAll('button')].find(b=>b.textContent.includes('Get proposal'))")
         time.sleep(2)
 
         # the agent asks voters to justify the spread — answer it, or it
@@ -307,8 +329,8 @@ def run():
         approve = sm.get_by_role("button", name=re.compile(r"Approve \d+ SP"))
         with dead():
             approve.wait_for(timeout=240000)
-        pulse(sm.get_by_text(re.compile("Agent proposes")))
-        pulse(approve, 2000)
+        pulse(sm, "[...document.querySelectorAll('div,span,p')].find(el=>!el.childElementCount&&el.textContent.includes('Agent proposes'))")
+        pulse(sm, "[...document.querySelectorAll('button')].find(b=>/Approve [0-9]+ SP/.test(b.textContent))", 2000)
         beat(sm, "Agent proposed — SM keeps final say", 2.5)
         approve.click()
         # the commit is a multi-call agent turn holding the session lock —
@@ -335,15 +357,17 @@ def run():
         farewell = sm.get_by_text("With thanks to")
         with dead():
             farewell.wait_for(timeout=30000)
-        pulse(farewell, 2400)
+        pulse(sm, "[...document.querySelectorAll('div,span,p')].find(el=>!el.childElementCount&&el.textContent.includes('With thanks to'))", 2400)
         beat(sm, "The wrap-up — credits, superlatives, Pilot's farewell", 6)
 
-        beat(sm, "Local Llama · Real Jira · docker compose up", 4)
-        beat(sm, "github.com/agentmonger/PokerPilot", 3)
-        # dead-time spans land next to the .webm for trim_demo.py
+    finally:
+        # spans + caption timestamps land next to the .webm for
+        # finish_demo.py — written even if the take dies mid-flow
+        os.makedirs(OUT, exist_ok=True)
         with open(os.path.join(OUT, "cuts.json"), "w") as f:
             json.dump(CUTS, f)
-    finally:
+        with open(os.path.join(OUT, "captions.json"), "w") as f:
+            json.dump(CAPTIONS, f)
         for ctx in (sm_ctx, dev_ctx, sam_ctx, edge_ctx):
             ctx.close()
         browser.close()
