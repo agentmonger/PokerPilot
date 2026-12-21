@@ -36,6 +36,9 @@
     display: flex; justify-content: space-between; align-items: center;
     padding: 20px 0; border-bottom: 1px solid var(--border);
   }
+  .brand-wrap { display: flex; flex-direction: column; gap: 2px; }
+  .back { font-size: 12px; letter-spacing: .05em; color: var(--muted); text-decoration: none; }
+  .back:hover { color: var(--green); }
   .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; }
   .brand img { height: 28px; width: 28px; }
   .nav-links a {
@@ -141,9 +144,12 @@
 <div class="wrap">
 
   <nav>
-    <div class="brand">
-      <img src="logo-agentmonger.png" alt="PokerPilot">
-      <span>PokerPilot</span>
+    <div class="brand-wrap">
+      <a class="back" href="https://agentmonger.com">&#8592; agentmonger</a>
+      <div class="brand">
+        <img src="logo-agentmonger.png" alt="PokerPilot">
+        <span>PokerPilot</span>
+      </div>
     </div>
     <div class="nav-links">
       <a href="#features">Features</a>
